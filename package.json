@@ -1,0 +1,11 @@
+{
+  "name": "asphalt-ollie",
+  "version": "1.0.0",
+  "description": "16-bit OutRun-style coastal skateboarding game for geone.dev",
+  "type": "module",
+  "main": "src/index.js",
+  "peerDependencies": {
+    "lucide-react": "^0.475.0",
+    "react": "^19.0.0"
+  }
+}
