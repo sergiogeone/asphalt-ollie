@@ -1,133 +1,26 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import * as THREE from 'three';
 import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
 import { sfx } from './sfx';
-import { loadSkaterSprites } from './sprites';
 import welcomeBg from './assets/welcome_bg.webp';
+import {
+  LANES_X,
+  ROAD_HALF_W,
+  createBushMesh,
+  createCarMesh,
+  createPalmTreeMesh,
+  createPuddleMesh,
+  createRampMesh,
+  createRoadworkMesh,
+  createSkaterModel,
+  createUtilityPoleMesh
+} from './scene3d';
 
-// Vertical 9:16 mobile-first arcade canvas
 const W = 432;
 const H = 768;
-const HORIZON_Y = 256;
-const Z_FAR = 18.0;
-const Z_NEAR = 1.0;
-const PLAYER_Z_POS = 1.38;
-
-const LANES = [-0.64, 0, 0.64];
-
-function projectZ(z, curveAmount) {
-  const clamped = Math.max(Z_NEAR, Math.min(Z_FAR, z));
-  const invFar = 1 / Z_FAR;
-  const invNear = 1 / Z_NEAR;
-  const t = (1 / clamped - invFar) / (invNear - invFar);
-  const y = HORIZON_Y + t * (H - HORIZON_Y);
-  const halfW = 16 + t * 188; // road spans ~32px at horizon to ~408px at bottom
-  const centerX = W / 2 + curveAmount * (1 - t) * (1 - t);
-  const scale = 0.08 + t * 0.92;
-  return { y, halfW, centerX, scale, t };
-}
-
-function drawSprite(ctx, img, cx, baseY, targetW, flipX = false) {
-  const aspect = img.height / img.width;
-  const targetH = targetW * aspect;
-  ctx.save();
-  ctx.imageSmoothingEnabled = false;
-  if (flipX) {
-    ctx.translate(cx, baseY);
-    ctx.scale(-1, 1);
-    ctx.drawImage(img, -targetW / 2, -targetH, targetW, targetH);
-  } else {
-    ctx.drawImage(img, cx - targetW / 2, baseY - targetH, targetW, targetH);
-  }
-  ctx.restore();
-}
-
-function drawPalmTree(ctx, x, baseY, scale, side = 1, sprites = null) {
-  if (sprites?.palmTree) {
-    const h = 155 * scale;
-    const w = h * (sprites.palmTree.width / sprites.palmTree.height);
-    drawSprite(ctx, sprites.palmTree, x, baseY + 2 * scale, w, side < 0);
-    return;
-  }
-  const trunkH = 126 * scale;
-  const trunkW = Math.max(2, 9 * scale);
-  const lean = side * 12 * scale;
-  ctx.strokeStyle = '#78350F';
-  ctx.lineWidth = trunkW;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  ctx.moveTo(x, baseY);
-  ctx.quadraticCurveTo(x + lean * 0.4, baseY - trunkH * 0.5, x + lean, baseY - trunkH);
-  ctx.stroke();
-}
-
-function drawUtilityPole(ctx, x, baseY, scale, sprites = null) {
-  if (sprites?.utilityPole) {
-    const h = 150 * scale;
-    const w = h * (sprites.utilityPole.width / sprites.utilityPole.height);
-    drawSprite(ctx, sprites.utilityPole, x, baseY + 2 * scale, w, false);
-    return;
-  }
-  const h = 115 * scale;
-  const w = Math.max(1.5, 4 * scale);
-  ctx.fillStyle = '#713F12';
-  ctx.fillRect(x - w / 2, baseY - h, w, h);
-  ctx.fillRect(x - 16 * scale, baseY - h + 6 * scale, 32 * scale, Math.max(1.5, 3 * scale));
-}
-
-function drawBush(ctx, x, baseY, scale, side = 1, sprites = null) {
-  if (!sprites?.bush) return;
-  const w = 88 * scale;
-  drawSprite(ctx, sprites.bush, x, baseY + 3 * scale, w, side < 0);
-}
-
-function drawRamp(ctx, cx, y, halfW, scale, sprites = null) {
-  // Strictly 1 lane wide (~0.56 of halfW)
-  const w = halfW * 0.56;
-  ctx.fillStyle = 'rgba(0,0,0,0.34)';
-  ctx.fillRect(cx - w * 0.48, y - 2 * scale, w * 0.96, 5 * scale);
-  if (sprites?.ramp) {
-    drawSprite(ctx, sprites.ramp, cx, y + 2 * scale, w, false);
-  }
-}
-
-function drawRoadwork(ctx, cx, y, halfW, scale, sprites = null) {
-  // Occupies 2 full adjacent lanes (~1.24 * halfW)
-  const w = halfW * 1.24;
-  ctx.fillStyle = 'rgba(0,0,0,0.38)';
-  ctx.fillRect(cx - w * 0.49, y - 2 * scale, w * 0.98, 5 * scale);
-  if (sprites?.roadwork) {
-    const unitW = halfW * 0.64;
-    drawSprite(ctx, sprites.roadwork, cx - unitW * 0.45, y + 2 * scale, unitW, false);
-    drawSprite(ctx, sprites.roadwork, cx + unitW * 0.45, y + 2 * scale, unitW, false);
-  }
-}
-
-function drawPuddle(ctx, cx, y, halfW, scale, sprites = null) {
-  const w = halfW * 0.56;
-  if (sprites?.puddle) {
-    drawSprite(ctx, sprites.puddle, cx, y + 6 * scale, w, false);
-    return;
-  }
-  const rx = halfW * 0.26;
-  const ry = 13 * scale;
-  ctx.fillStyle = 'rgba(2, 132, 199, 0.72)';
-  ctx.beginPath();
-  ctx.ellipse(cx, y, rx, ry, 0, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-function drawCar(ctx, cx, y, halfW, scale, variant = 'silver', sprites = null) {
-  const w = halfW * 0.54;
-  ctx.fillStyle = 'rgba(0,0,0,0.42)';
-  ctx.beginPath();
-  ctx.ellipse(cx, y + 1 * scale, w * 0.52, 7 * scale, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const carImg = variant === 'red' ? sprites?.carRed : sprites?.carSilver;
-  if (carImg) {
-    drawSprite(ctx, carImg, cx, y + 2 * scale, w, false);
-  }
-}
+const Z_SPAWN = -105;
+const Z_PLAYER = 0;
+const Z_DESPAWN = 12;
 
 export default function AsphaltOllie({
   onGameOver,
@@ -143,9 +36,9 @@ export default function AsphaltOllie({
   const modalOpenRef = useRef(modalOpen);
   modalOpenRef.current = modalOpen;
 
-  const spritesRef = useRef(null);
-  const [spritesReady, setSpritesReady] = useState(false);
   const [uiState, setUiState] = useState('idle');
+  const [hud, setHud] = useState({ distance: 0, score: 0, slowed: false });
+  const [popups, setPopups] = useState([]);
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
   useEffect(() => {
@@ -154,24 +47,23 @@ export default function AsphaltOllie({
 
   const keysRef = useRef({ left: false, right: false });
   const dragRef = useRef({ active: false, lastX: 0 });
-
-  useEffect(() => {
-    let active = true;
-    loadSkaterSprites().then((loaded) => {
-      if (!active) return;
-      spritesRef.current = loaded;
-      setSpritesReady(true);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
   const gameRef = useRef(null);
+  const sceneCleanupRef = useRef(null);
+
+  const pushPopup = useCallback((text, color) => {
+    const id = `${Date.now()}-${Math.random()}`;
+    setPopups((prev) => [...prev.slice(-3), { id, text, color }]);
+    setTimeout(() => {
+      setPopups((prev) => prev.filter((p) => p.id !== id));
+    }, 850);
+  }, []);
 
   const resetAndStart = useCallback(() => {
     sfx.unlock();
     sfx.start(mutedRef.current);
+    if (sceneCleanupRef.current) {
+      sceneCleanupRef.current();
+    }
     gameRef.current = {
       status: 'playing',
       elapsed: 0,
@@ -180,19 +72,17 @@ export default function AsphaltOllie({
       score: 0,
       playerX: 0,
       steerDir: 0,
-      playerZ: 0,
-      playerVz: 0,
-      baseSpeed: 4.5,
-      speed: 4.5,
+      playerY: 0,
+      playerVy: 0,
+      baseSpeed: 22,
+      speed: 22,
       slowTimer: 0,
-      roadScroll: 0,
-      curvePhase: 0,
-      curveAmount: 0,
       spawnTimer: 0.75,
       objects: [],
-      particles: [],
-      popups: []
+      particles: []
     };
+    setHud({ distance: 0, score: 0, slowed: false });
+    setPopups([]);
     setUiState('playing');
   }, []);
 
@@ -233,19 +123,186 @@ export default function AsphaltOllie({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+
+    const renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance'
+    });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(W, H, false);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x5bb6f5);
+    scene.fog = new THREE.Fog(0x8bd3fa, 45, 112);
+
+    const camera = new THREE.PerspectiveCamera(56, W / H, 0.2, 160);
+    camera.position.set(0, 4.1, 6.2);
+    camera.lookAt(0, 1.3, -12);
+
+    // Lighting
+    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.95);
+    scene.add(hemiLight);
+
+    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
+    dirLight.position.set(16, 26, 12);
+    dirLight.castShadow = true;
+    dirLight.shadow.mapSize.width = 1024;
+    dirLight.shadow.mapSize.height = 1024;
+    dirLight.shadow.camera.near = 2;
+    dirLight.shadow.camera.far = 70;
+    dirLight.shadow.camera.left = -16;
+    dirLight.shadow.camera.right = 16;
+    dirLight.shadow.camera.top = 16;
+    dirLight.shadow.camera.bottom = -28;
+    scene.add(dirLight);
+
+    // Static Ground Planes (Asphalt, Beach, Ocean, Grass)
+    const roadPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(ROAD_HALF_W * 2, 140),
+      new THREE.MeshLambertMaterial({ color: 0x334155 })
+    );
+    roadPlane.rotation.x = -Math.PI / 2;
+    roadPlane.position.set(0, 0, -52);
+    roadPlane.receiveShadow = true;
+    scene.add(roadPlane);
+
+    const beachPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(6.5, 140),
+      new THREE.MeshLambertMaterial({ color: 0xfde68a })
+    );
+    beachPlane.rotation.x = -Math.PI / 2;
+    beachPlane.position.set(-ROAD_HALF_W - 3.25, -0.02, -52);
+    beachPlane.receiveShadow = true;
+    scene.add(beachPlane);
+
+    const oceanPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(90, 140),
+      new THREE.MeshLambertMaterial({ color: 0x0284c7 })
+    );
+    oceanPlane.rotation.x = -Math.PI / 2;
+    oceanPlane.position.set(-ROAD_HALF_W - 6.5 - 45, -0.05, -52);
+    scene.add(oceanPlane);
+
+    const grassPlane = new THREE.Mesh(
+      new THREE.PlaneGeometry(90, 140),
+      new THREE.MeshLambertMaterial({ color: 0x22c55e })
+    );
+    grassPlane.rotation.x = -Math.PI / 2;
+    grassPlane.position.set(ROAD_HALF_W + 45, -0.02, -52);
+    grassPlane.receiveShadow = true;
+    scene.add(grassPlane);
+
+    // Guardrails (Left & Right)
+    const railMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+    for (const rx of [-ROAD_HALF_W - 0.55, ROAD_HALF_W + 0.55]) {
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 130), railMat);
+      rail.position.set(rx, 0.55, -50);
+      rail.castShadow = true;
+      scene.add(rail);
+    }
+
+    // Scrolling road dashes, curbs, and roadside scenery
+    const dashGeo = new THREE.PlaneGeometry(0.16, 2.4);
+    const dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    const curbGeo = new THREE.BoxGeometry(0.35, 0.12, 3.0);
+    const curbRedMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
+    const curbWhiteMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+
+    const roadSegments = [];
+    const SEGMENT_COUNT = 22;
+    const SEGMENT_SPACING = 6.0;
+    for (let i = 0; i < SEGMENT_COUNT; i++) {
+      const z = 8 - i * SEGMENT_SPACING;
+      const seg = new THREE.Group();
+      seg.position.z = z;
+
+      for (const lx of [-LANES_X[2] / 2, LANES_X[2] / 2]) {
+        const dash = new THREE.Mesh(dashGeo, dashMat);
+        dash.rotation.x = -Math.PI / 2;
+        dash.position.set(lx, 0.015, 0);
+        seg.add(dash);
+      }
+
+      const cMat = i % 2 === 0 ? curbRedMat : curbWhiteMat;
+      for (const cx of [-ROAD_HALF_W - 0.18, ROAD_HALF_W + 0.18]) {
+        const curb = new THREE.Mesh(curbGeo, cMat);
+        curb.position.set(cx, 0.06, 0);
+        seg.add(curb);
+      }
+
+      scene.add(seg);
+      roadSegments.push(seg);
+    }
+
+    // Scenery pool (Palms, Utility Poles, Bushes)
+    const sceneryPool = [];
+    const SCENERY_COUNT = 12;
+    const SCENERY_SPACING = 10.5;
+    for (let i = 0; i < SCENERY_COUNT; i++) {
+      const z = 6 - i * SCENERY_SPACING;
+      const group = new THREE.Group();
+      group.position.z = z;
+
+      const rightPalm = createPalmTreeMesh(1);
+      rightPalm.position.set(ROAD_HALF_W + 2.4, 0, 0);
+      group.add(rightPalm);
+
+      const bush = createBushMesh();
+      bush.position.set(ROAD_HALF_W + 1.4, 0, -3.5);
+      group.add(bush);
+
+      if (i % 2 === 0) {
+        const pole = createUtilityPoleMesh();
+        pole.position.set(ROAD_HALF_W + 3.8, 0, -1.5);
+        group.add(pole);
+      } else {
+        const leftPalm = createPalmTreeMesh(-1);
+        leftPalm.position.set(-ROAD_HALF_W - 2.3, 0, 0);
+        group.add(leftPalm);
+      }
+
+      scene.add(group);
+      sceneryPool.push(group);
+    }
+
+    // Skater
+    const skaterModel = createSkaterModel();
+    scene.add(skaterModel.root);
+    scene.add(skaterModel.shadow);
+
+    // Dynamic obstacle & particle groups
+    const objectsGroup = new THREE.Group();
+    scene.add(objectsGroup);
+    const particlesGroup = new THREE.Group();
+    scene.add(particlesGroup);
+
+    sceneCleanupRef.current = () => {
+      while (objectsGroup.children.length > 0) {
+        objectsGroup.remove(objectsGroup.children[0]);
+      }
+      while (particlesGroup.children.length > 0) {
+        particlesGroup.remove(particlesGroup.children[0]);
+      }
+    };
+
+    const particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
+    const particleMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
+
     let rafId = 0;
     let lastTs = performance.now();
+    let hudTimer = 0;
 
     const loop = (now) => {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       const g = gameRef.current;
-      const sprites = spritesRef.current;
 
       if (g && g.status === 'playing' && !modalOpenRef.current) {
         g.elapsed += dt;
-        g.baseSpeed = Math.min(8.4, 4.5 + g.elapsed * 0.045);
+        g.baseSpeed = Math.min(44, 22 + g.elapsed * 0.24);
         if (g.slowTimer > 0) {
           g.slowTimer = Math.max(0, g.slowTimer - dt);
           g.speed = g.baseSpeed * 0.54;
@@ -253,118 +310,181 @@ export default function AsphaltOllie({
           g.speed = g.baseSpeed;
         }
 
-        g.distance += g.speed * 7.5 * dt;
+        g.distance += g.speed * 1.6 * dt;
         g.score = Math.floor(g.distance) + g.bonusPoints;
-        g.roadScroll = (g.roadScroll + g.speed * 3.8 * dt) % 2;
-        g.curvePhase += dt * 0.38;
-        g.curveAmount = Math.sin(g.curvePhase) * 38;
 
+        hudTimer += dt;
+        if (hudTimer >= 0.08) {
+          hudTimer = 0;
+          setHud({
+            distance: Math.floor(g.distance),
+            score: g.score,
+            slowed: g.slowTimer > 0
+          });
+        }
+
+        // Steering
         let steer = 0;
         if (keysRef.current.left) steer -= 1;
         if (keysRef.current.right) steer += 1;
         if (steer !== 0) {
-          g.playerX = Math.max(-0.86, Math.min(0.86, g.playerX + steer * 1.9 * dt));
+          g.playerX = Math.max(-3.6, Math.min(3.6, g.playerX + steer * 8.2 * dt));
           g.steerDir = steer;
         } else if (!dragRef.current.active) {
           g.steerDir = 0;
         }
 
-        if (g.playerZ > 0 || g.playerVz > 0) {
-          g.playerZ += g.playerVz * dt;
-          g.playerVz -= 6.4 * dt;
-          if (g.playerZ <= 0) {
-            g.playerZ = 0;
-            g.playerVz = 0;
+        // Vertical jump / gravity
+        if (g.playerY > 0 || g.playerVy > 0) {
+          g.playerY += g.playerVy * dt;
+          g.playerVy -= 28.0 * dt;
+          if (g.playerY <= 0) {
+            g.playerY = 0;
+            g.playerVy = 0;
           }
         }
 
-        // Spawn logic:
-        // - 2-lane roadwork (occupies lanes 0+1 or 1+2, leaving 1 lane free) with a 1-lane ramp ahead of it!
-        // - Oncoming cars in single lanes
-        // - Water puddles in single lanes
+        // Scroll road segments & scenery
+        const scrollDz = g.speed * dt;
+        for (const seg of roadSegments) {
+          seg.position.z += scrollDz;
+          if (seg.position.z > 12) {
+            seg.position.z -= SEGMENT_COUNT * SEGMENT_SPACING;
+          }
+        }
+        for (const sc of sceneryPool) {
+          sc.position.z += scrollDz;
+          if (sc.position.z > 14) {
+            sc.position.z -= SCENERY_COUNT * SCENERY_SPACING;
+          }
+        }
+
+        // Spawn obstacles & ramps
         g.spawnTimer -= dt;
         if (g.spawnTimer <= 0) {
           const roll = Math.random();
           if (roll < 0.38) {
-            // 2-lane roadwork: either left+center (centerX = -0.32) or center+right (centerX = +0.32)
+            // 2-lane roadwork + 1-lane ramp ahead of it
             const leftPair = Math.random() < 0.5;
-            const workCenter = leftPair ? -0.32 : 0.32;
-            const rampLane = leftPair
-              ? (Math.random() < 0.5 ? LANES[0] : LANES[1])
-              : (Math.random() < 0.5 ? LANES[1] : LANES[2]);
-            g.objects.push({ type: 'ramp', x: rampLane, z: Z_FAR, halfSpan: 0.25, hit: false });
-            g.objects.push({ type: 'roadwork', x: workCenter, z: Z_FAR + 4.4, halfSpan: 0.56, dodged: false });
-            g.spawnTimer = Math.max(0.95, 1.35 - g.elapsed * 0.005);
+            const workX = leftPair ? -LANES_X[2] / 2 : LANES_X[2] / 2;
+            const rampX = leftPair
+              ? (Math.random() < 0.5 ? LANES_X[0] : LANES_X[1])
+              : (Math.random() < 0.5 ? LANES_X[1] : LANES_X[2]);
+
+            const rampMesh = createRampMesh();
+            rampMesh.position.set(rampX, 0, Z_SPAWN);
+            objectsGroup.add(rampMesh);
+            g.objects.push({
+              type: 'ramp',
+              x: rampX,
+              z: Z_SPAWN,
+              halfW: 1.15,
+              halfD: 1.6,
+              hit: false,
+              mesh: rampMesh
+            });
+
+            const workMesh = createRoadworkMesh();
+            workMesh.position.set(workX, 0, Z_SPAWN - 18);
+            objectsGroup.add(workMesh);
+            g.objects.push({
+              type: 'roadwork',
+              x: workX,
+              z: Z_SPAWN - 18,
+              halfW: 2.35,
+              halfD: 0.9,
+              dodged: false,
+              mesh: workMesh
+            });
+
+            g.spawnTimer = Math.max(0.9, 1.35 - g.elapsed * 0.005);
           } else if (roll < 0.72) {
-            const lane = LANES[Math.floor(Math.random() * LANES.length)];
-            const variants = ['red', 'silver', 'blue'];
+            const laneX = LANES_X[Math.floor(Math.random() * LANES_X.length)];
+            const variant = Math.random() < 0.5 ? 'silver' : 'red';
+            const carMesh = createCarMesh(variant);
+            carMesh.position.set(laneX, 0, Z_SPAWN);
+            objectsGroup.add(carMesh);
             g.objects.push({
               type: 'car',
-              variant: variants[Math.floor(Math.random() * variants.length)],
-              x: lane,
-              z: Z_FAR,
-              halfSpan: 0.24,
-              dodged: false
+              x: laneX,
+              z: Z_SPAWN,
+              halfW: 0.95,
+              halfD: 1.85,
+              dodged: false,
+              mesh: carMesh
             });
-            g.spawnTimer = Math.max(0.5, 0.9 - g.elapsed * 0.004);
+            g.spawnTimer = Math.max(0.48, 0.88 - g.elapsed * 0.004);
           } else {
-            const lane = LANES[Math.floor(Math.random() * LANES.length)];
-            g.objects.push({ type: 'puddle', x: lane, z: Z_FAR, halfSpan: 0.24, hit: false });
+            const laneX = LANES_X[Math.floor(Math.random() * LANES_X.length)];
+            const puddleMesh = createPuddleMesh();
+            puddleMesh.position.set(laneX, 0, Z_SPAWN);
+            objectsGroup.add(puddleMesh);
+            g.objects.push({
+              type: 'puddle',
+              x: laneX,
+              z: Z_SPAWN,
+              halfW: 1.05,
+              halfD: 1.0,
+              hit: false,
+              mesh: puddleMesh
+            });
             g.spawnTimer = Math.max(0.45, 0.8 - g.elapsed * 0.004);
           }
         }
 
+        // Update objects & check collisions
         for (let i = g.objects.length - 1; i >= 0; i--) {
           const obj = g.objects[i];
-          const objSpeed = obj.type === 'car' ? g.speed * 1.45 : g.speed;
-          obj.z -= objSpeed * dt;
+          const objSpeed = obj.type === 'car' ? g.speed * 1.48 : g.speed;
+          obj.z += objSpeed * dt;
+          obj.mesh.position.z = obj.z;
 
-          if (obj.z < 0.85) {
+          if (obj.z > Z_DESPAWN) {
+            objectsGroup.remove(obj.mesh);
             g.objects.splice(i, 1);
             continue;
           }
 
-          if (Math.abs(obj.z - PLAYER_Z_POS) < 0.34 && Math.abs(g.playerX - obj.x) < obj.halfSpan) {
-            if (obj.type === 'ramp' && !obj.hit && g.playerZ < 0.28) {
+          const hitZ = Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.55;
+          const hitX = Math.abs(g.playerX - obj.x) < obj.halfW + 0.25;
+
+          if (hitZ && hitX) {
+            if (obj.type === 'ramp' && !obj.hit && g.playerY < 1.1) {
               obj.hit = true;
-              g.playerVz = 3.45;
+              g.playerVy = 14.5;
               g.bonusPoints += 50;
               sfx.ramp(mutedRef.current);
-              g.popups.push({ x: W / 2, y: H - 230, text: 'OLLIE +50!', color: '#FDE047', life: 0.9 });
-            } else if (obj.type === 'puddle' && !obj.hit && g.playerZ < 0.14) {
+              pushPopup('OLLIE +50!', '#FDE047');
+            } else if (obj.type === 'puddle' && !obj.hit && g.playerY < 0.45) {
               obj.hit = true;
               g.slowTimer = 1.6;
               sfx.puddle(mutedRef.current);
-              g.popups.push({ x: W / 2, y: H - 210, text: '¡CHARCO!', color: '#38BDF8', life: 0.85 });
+              pushPopup('¡CHARCO!', '#38BDF8');
               for (let p = 0; p < 14; p++) {
+                const pm = new THREE.Mesh(particleGeo, particleMat);
+                pm.position.set(g.playerX, 0.25, Z_PLAYER);
+                particlesGroup.add(pm);
                 g.particles.push({
-                  x: W / 2 + g.playerX * 130,
-                  y: H - 95,
-                  vx: (Math.random() - 0.5) * 140,
-                  vy: -70 - Math.random() * 110,
-                  color: '#7DD3FC',
-                  life: 0.45
+                  mesh: pm,
+                  vx: (Math.random() - 0.5) * 6.5,
+                  vy: 3.5 + Math.random() * 4.5,
+                  vz: (Math.random() - 0.5) * 4.0,
+                  life: 0.48
                 });
               }
             } else if (obj.type === 'car' || obj.type === 'roadwork') {
-              const clearHeight = obj.type === 'car' ? 0.44 : 0.32;
-              if (g.playerZ >= clearHeight) {
+              const clearY = obj.type === 'car' ? 1.55 : 1.15;
+              if (g.playerY >= clearY) {
                 if (!obj.dodged) {
                   obj.dodged = true;
-                  const pts = 100;
-                  g.bonusPoints += pts;
+                  g.bonusPoints += 100;
                   sfx.airDodge(mutedRef.current);
-                  g.popups.push({
-                    x: W / 2,
-                    y: H - 260,
-                    text: obj.type === 'roadwork' ? '¡OBRA SALTADA +100!' : '+100 AIRE!',
-                    color: '#4ADE80',
-                    life: 0.95
-                  });
+                  pushPopup(obj.type === 'roadwork' ? '¡OBRA SALTADA +100!' : '+100 AIRE!', '#4ADE80');
                 }
               } else {
                 g.status = 'gameover';
                 sfx.crash(mutedRef.current);
+                setHud({ distance: Math.floor(g.distance), score: g.score, slowed: false });
                 setUiState('gameover');
                 if (onGameOverRef.current) {
                   onGameOverRef.current(g.score);
@@ -375,238 +495,58 @@ export default function AsphaltOllie({
           }
         }
 
+        // Update 3D splash particles
         for (let i = g.particles.length - 1; i >= 0; i--) {
           const pt = g.particles[i];
-          pt.x += pt.vx * dt;
-          pt.y += pt.vy * dt;
-          pt.vy += 320 * dt;
+          pt.mesh.position.x += pt.vx * dt;
+          pt.mesh.position.y += pt.vy * dt;
+          pt.mesh.position.z += pt.vz * dt;
+          pt.vy -= 18 * dt;
           pt.life -= dt;
-          if (pt.life <= 0) g.particles.splice(i, 1);
-        }
-        for (let i = g.popups.length - 1; i >= 0; i--) {
-          const pp = g.popups[i];
-          pp.y -= 38 * dt;
-          pp.life -= dt;
-          if (pp.life <= 0) g.popups.splice(i, 1);
-        }
-      }
-
-      // --- RENDER ---
-      const curve = g ? g.curveAmount : 0;
-      const scroll = g ? g.roadScroll : 0;
-
-      // Rich coastal sky backdrop from mockup
-      if (sprites?.sky) {
-        const shiftX = -curve * 0.4;
-        ctx.drawImage(sprites.sky, shiftX - 40, 0, W + 80, HORIZON_Y + 6);
-      } else {
-        const skyGrad = ctx.createLinearGradient(0, 0, 0, HORIZON_Y);
-        skyGrad.addColorStop(0, '#0284C7');
-        skyGrad.addColorStop(1, '#BAE6FD');
-        ctx.fillStyle = skyGrad;
-        ctx.fillRect(0, 0, W, HORIZON_Y);
-      }
-
-      // Road & Coastal Shoulders
-      const strips = 64;
-      for (let s = 0; s < strips; s++) {
-        const z1 = Z_FAR - (s / strips) * (Z_FAR - Z_NEAR);
-        const z2 = Z_FAR - ((s + 1) / strips) * (Z_FAR - Z_NEAR);
-        const p1 = projectZ(z1, curve);
-        const p2 = projectZ(z2, curve);
-        const band = Math.floor((z1 + scroll) * 1.4) % 2 === 0;
-
-        // Left shoulder: sandy beach & sparkling ocean
-        ctx.fillStyle = band ? '#0284C7' : '#0369A1';
-        ctx.fillRect(0, p1.y, Math.max(0, p2.centerX - p2.halfW * 1.35), p2.y - p1.y + 1);
-        ctx.fillStyle = band ? '#FDE68A' : '#FCD34D';
-        ctx.fillRect(
-          Math.max(0, p2.centerX - p2.halfW * 1.35),
-          p1.y,
-          p2.halfW * 0.35 + 4,
-          p2.y - p1.y + 1
-        );
-
-        // Right shoulder: coastal grass
-        ctx.fillStyle = band ? '#22C55E' : '#16A34A';
-        ctx.fillRect(p2.centerX + p2.halfW, p1.y, W, p2.y - p1.y + 1);
-
-        // Rumble curbs
-        const cw1 = p1.halfW * 0.075;
-        const cw2 = p2.halfW * 0.075;
-        ctx.fillStyle = band ? '#EF4444' : '#F8FAFC';
-        ctx.beginPath();
-        ctx.moveTo(p1.centerX - p1.halfW - cw1, p1.y);
-        ctx.lineTo(p1.centerX - p1.halfW, p1.y);
-        ctx.lineTo(p2.centerX - p2.halfW, p2.y + 1);
-        ctx.lineTo(p2.centerX - p2.halfW - cw2, p2.y + 1);
-        ctx.closePath();
-        ctx.fill();
-
-        ctx.beginPath();
-        ctx.moveTo(p1.centerX + p1.halfW, p1.y);
-        ctx.lineTo(p1.centerX + p1.halfW + cw1, p1.y);
-        ctx.lineTo(p2.centerX + p2.halfW + cw2, p2.y + 1);
-        ctx.lineTo(p2.centerX + p2.halfW, p2.y + 1);
-        ctx.closePath();
-        ctx.fill();
-
-        // Asphalt
-        ctx.fillStyle = band ? '#334155' : '#3F4C5E';
-        ctx.beginPath();
-        ctx.moveTo(p1.centerX - p1.halfW, p1.y);
-        ctx.lineTo(p1.centerX + p1.halfW, p1.y);
-        ctx.lineTo(p2.centerX + p2.halfW, p2.y + 1);
-        ctx.lineTo(p2.centerX - p2.halfW, p2.y + 1);
-        ctx.closePath();
-        ctx.fill();
-
-        // Dashed lane lines (3 lanes)
-        if (band) {
-          ctx.fillStyle = '#E2E8F0';
-          for (const laneEdge of [-0.33, 0.33]) {
-            const lx1 = p1.centerX + laneEdge * p1.halfW;
-            const lx2 = p2.centerX + laneEdge * p2.halfW;
-            const lw = Math.max(1, 2.5 * p2.scale);
-            ctx.beginPath();
-            ctx.moveTo(lx1 - lw / 2, p1.y);
-            ctx.lineTo(lx1 + lw / 2, p1.y);
-            ctx.lineTo(lx2 + lw / 2, p2.y + 1);
-            ctx.lineTo(lx2 - lw / 2, p2.y + 1);
-            ctx.closePath();
-            ctx.fill();
+          if (pt.life <= 0 || pt.mesh.position.y < 0) {
+            particlesGroup.remove(pt.mesh);
+            g.particles.splice(i, 1);
           }
         }
       }
 
-      // Guardrail rails
-      const pTop = projectZ(Z_FAR, curve);
-      const pBot = projectZ(Z_NEAR, curve);
-      ctx.strokeStyle = '#94A3B8';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(pTop.centerX - pTop.halfW * 1.12, pTop.y - 4);
-      ctx.lineTo(pBot.centerX - pBot.halfW * 1.12, pBot.y - 16);
-      ctx.moveTo(pTop.centerX + pTop.halfW * 1.12, pTop.y - 4);
-      ctx.lineTo(pBot.centerX + pBot.halfW * 1.12, pBot.y - 16);
-      ctx.stroke();
+      // Animate Skater & Camera smoothly
+      const px = g ? g.playerX : 0;
+      const py = g ? g.playerY : 0;
+      const steer = g ? g.steerDir : 0;
+      const tNow = now * 0.001;
+      const cruiseBob = g && g.status === 'playing' && py <= 0.05 ? Math.sin(tNow * 14) * 0.035 : 0;
 
-      // Passing palm trees & utility poles
-      // Passing palm trees, bushes & utility poles (far-to-near)
-      const sceneryItems = [];
-      for (let t = 0; t < 7; t++) {
-        const tz = 1.4 + ((t * 2.5 - (scroll % 2.5) + 17.5) % 17.5);
-        sceneryItems.push({ t, tz });
-      }
-      sceneryItems.sort((a, b) => b.tz - a.tz);
-      for (const { t, tz } of sceneryItems) {
-        const tp = projectZ(tz, curve);
-        drawBush(ctx, tp.centerX + tp.halfW * 1.32, tp.y, tp.scale * 0.9, 1, sprites);
-        drawPalmTree(ctx, tp.centerX + tp.halfW * 1.24, tp.y, tp.scale * 0.9, 1, sprites);
-        if (t % 2 === 0) {
-          drawUtilityPole(ctx, tp.centerX + tp.halfW * 1.45, tp.y, tp.scale * 0.95, sprites);
-        } else {
-          drawPalmTree(ctx, tp.centerX - tp.halfW * 1.28, tp.y, tp.scale * 0.85, -1, sprites);
-        }
-      }
+      skaterModel.root.position.set(px, py + cruiseBob, Z_PLAYER);
+      skaterModel.shadow.position.set(px, 0.02, Z_PLAYER);
+      const shadowScale = Math.max(0.45, 1 - py * 0.16);
+      skaterModel.shadow.scale.set(shadowScale, shadowScale, 1);
 
-      // Road objects far-to-near
-      if (g) {
-        const sorted = [...g.objects].sort((a, b) => b.z - a.z);
-        for (const obj of sorted) {
-          const p = projectZ(obj.z, curve);
-          const ox = p.centerX + obj.x * p.halfW * 0.84;
-          if (obj.type === 'puddle') drawPuddle(ctx, ox, p.y, p.halfW, p.scale, sprites);
-          else if (obj.type === 'ramp') drawRamp(ctx, ox, p.y, p.halfW, p.scale, sprites);
-          else if (obj.type === 'roadwork') drawRoadwork(ctx, ox, p.y, p.halfW, p.scale, sprites);
-          else if (obj.type === 'car') drawCar(ctx, ox, p.y, p.halfW, p.scale, obj.variant, sprites);
-        }
-      }
+      // Lean into carve + ollie pitch
+      const targetRoll = -steer * 0.24;
+      skaterModel.skater.rotation.z += (targetRoll - skaterModel.skater.rotation.z) * 0.22;
+      const targetPitch = py > 0.1 ? Math.min(0.45, (g?.playerVy || 0) * 0.035) : 0;
+      skaterModel.skater.rotation.x += (targetPitch - skaterModel.skater.rotation.x) * 0.2;
 
-      // Skater
-      const pp = projectZ(PLAYER_Z_POS, curve);
-      const px = g ? pp.centerX + g.playerX * pp.halfW * 0.84 : W / 2;
-      const cruiseBob = g && g.status === 'playing' && g.playerZ <= 0.06 ? Math.sin(g.elapsed * 14) * 1.8 : 0;
-      const py = pp.y - (g ? g.playerZ * 115 : 0) + cruiseBob;
-      const shadowScale = g ? Math.max(0.4, 1 - g.playerZ * 0.55) : 1;
+      // Subtle arm balance
+      skaterModel.leftArm.rotation.z = 0.42 + (py > 0.1 ? 0.55 : -steer * 0.2);
+      skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -steer * 0.2);
 
-      // Subtle asphalt speed lines behind wheels
-      if (g && g.status === 'playing' && g.playerZ <= 0.06) {
-        const streakOff = (g.elapsed * 40) % 12;
-        ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(px - 10, pp.y + 4 + streakOff * 0.3);
-        ctx.lineTo(px - 13, pp.y + 18 + streakOff * 0.3);
-        ctx.moveTo(px + 10, pp.y + 4 + streakOff * 0.3);
-        ctx.lineTo(px + 13, pp.y + 18 + streakOff * 0.3);
-        ctx.stroke();
-      }
+      // Smooth camera follow
+      camera.position.x += (px * 0.42 - camera.position.x) * 0.12;
+      camera.position.y += (4.1 + py * 0.45 - camera.position.y) * 0.12;
+      camera.lookAt(px * 0.22, 1.2 + py * 0.3, -14);
 
-      ctx.fillStyle = 'rgba(0,0,0,0.42)';
-      ctx.beginPath();
-      ctx.ellipse(px, pp.y + 4, 28 * shadowScale, 7 * shadowScale, 0, 0, Math.PI * 2);
-      ctx.fill();
-
-      const skaterImg =
-        g && g.playerZ > 0.06
-          ? sprites?.ollie
-          : g && g.steerDir < 0
-            ? sprites?.left
-            : g && g.steerDir > 0
-              ? sprites?.right
-              : sprites?.straight;
-
-      if (skaterImg) {
-        const sh = 122;
-        const sw = (skaterImg.width / skaterImg.height) * sh;
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(skaterImg, px - sw / 2, py - sh + 6, sw, sh);
-        ctx.imageSmoothingEnabled = true;
-      }
-
-      // Particles, Popups & HUD
-      if (g) {
-        for (const pt of g.particles) {
-          ctx.fillStyle = pt.color;
-          ctx.fillRect(pt.x, pt.y, 4, 4);
-        }
-        ctx.textAlign = 'center';
-        for (const pop of g.popups) {
-          ctx.globalAlpha = Math.min(1, pop.life * 1.4);
-          ctx.fillStyle = '#0F172A';
-          ctx.font = 'bold 16px monospace';
-          ctx.fillText(pop.text, pop.x + 1, pop.y + 1);
-          ctx.fillStyle = pop.color;
-          ctx.fillText(pop.text, pop.x, pop.y);
-          ctx.globalAlpha = 1;
-        }
-        ctx.textAlign = 'left';
-
-        if (g.status === 'playing') {
-          ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
-          ctx.fillRect(12, 12, 150, 30);
-          ctx.fillRect(W - 156, 12, 144, 30);
-          ctx.fillStyle = '#38BDF8';
-          ctx.font = 'bold 12px monospace';
-          ctx.fillText(`${Math.floor(g.distance)} m`, 22, 31);
-          if (g.slowTimer > 0) {
-            ctx.fillStyle = '#FDE047';
-            ctx.fillText('FRENADO', 82, 31);
-          }
-          ctx.fillStyle = '#FFFFFF';
-          ctx.textAlign = 'right';
-          ctx.fillText(`${g.score} PTS`, W - 22, 31);
-          ctx.textAlign = 'left';
-        }
-      }
-
+      renderer.render(scene, camera);
       rafId = requestAnimationFrame(loop);
     };
 
     rafId = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(rafId);
-  }, []);
+    return () => {
+      cancelAnimationFrame(rafId);
+      renderer.dispose();
+    };
+  }, [pushPopup]);
 
   const handlePointerDown = (e) => {
     if (modalOpenRef.current) return;
@@ -623,8 +563,8 @@ export default function AsphaltOllie({
     if (!rect || rect.width <= 0) return;
     const dx = e.clientX - dragRef.current.lastX;
     dragRef.current.lastX = e.clientX;
-    const deltaNorm = (dx / rect.width) * 2.4;
-    gameRef.current.playerX = Math.max(-0.86, Math.min(0.86, gameRef.current.playerX + deltaNorm));
+    const deltaWorld = (dx / rect.width) * 9.8;
+    gameRef.current.playerX = Math.max(-3.6, Math.min(3.6, gameRef.current.playerX + deltaWorld));
     gameRef.current.steerDir = dx < -1 ? -1 : dx > 1 ? 1 : 0;
   };
 
@@ -648,6 +588,34 @@ export default function AsphaltOllie({
           style={{ touchAction: 'none' }}
           className="w-full h-auto block cursor-ew-resize"
         />
+
+        {/* In-game HUD */}
+        {uiState === 'playing' && (
+          <>
+            <div className="pointer-events-none absolute top-3 left-3 right-3 z-10 flex items-center justify-between gap-2 font-mono text-xs font-bold">
+              <div className="bg-slate-900/80 text-sky-400 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-2">
+                <span>{hud.distance} m</span>
+                {hud.slowed && <span className="text-yellow-300">FRENADO</span>}
+              </div>
+              <div className="bg-slate-900/80 text-white px-3 py-1.5 rounded-lg border border-white/10">
+                {hud.score} PTS
+              </div>
+            </div>
+
+            {/* Floating score popups */}
+            <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex flex-col items-center gap-1">
+              {popups.map((p) => (
+                <span
+                  key={p.id}
+                  className="font-mono text-sm font-black tracking-wide animate-bounce"
+                  style={{ color: p.color, textShadow: '0 2px 0 #0F172A' }}
+                >
+                  {p.text}
+                </span>
+              ))}
+            </div>
+          </>
+        )}
 
         {onToggleFullscreen && (
           <button
@@ -695,7 +663,7 @@ export default function AsphaltOllie({
                 className="font-display text-3xl font-black tracking-tight text-white uppercase"
                 style={{ textShadow: '0 3px 0 #081020, 0 0 18px rgba(251, 191, 36, 0.55)' }}
               >
-                Asphalt Ollie
+                Asphalt Ollie 3D
               </h3>
             </div>
             <div className="relative z-10 pb-4">
@@ -707,7 +675,7 @@ export default function AsphaltOllie({
                 }}
                 className="font-mono text-xs sm:text-sm font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-6 py-2.5 rounded-full shadow-xl border-2 border-white/80 transition cursor-pointer"
               >
-                {spritesReady ? 'Empezar partida' : 'Cargando...'}
+                Empezar partida
               </button>
             </div>
           </div>
@@ -743,9 +711,9 @@ export default function AsphaltOllie({
                   <button
                     type="button"
                     onClick={resetAndStart}
-                    className="font-mono text-xs font-bold bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-5 py-2.5 rounded-full transition cursor-pointer"
+                    className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-4 py-2.5 rounded-xl transition cursor-pointer"
                   >
-                    Jugar de nuevo
+                    Jugar otra vez
                   </button>
                 )}
               </div>
@@ -753,12 +721,6 @@ export default function AsphaltOllie({
           </div>
         )}
       </div>
-
-      {!isFullscreen && uiState === 'playing' && (
-        <p className="md:hidden text-center text-xs font-mono text-[#0891B2] dark:text-[#00DCDC]">
-          Desliza el dedo ◀ ▶ sobre la carretera para esquivar
-        </p>
-      )}
     </div>
   );
 }
