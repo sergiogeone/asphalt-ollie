@@ -26,7 +26,28 @@ function projectZ(z, curveAmount) {
   return { y, halfW, centerX, scale, t };
 }
 
-function drawPalmTree(ctx, x, baseY, scale, side = 1) {
+function drawSprite(ctx, img, cx, baseY, targetW, flipX = false) {
+  const aspect = img.height / img.width;
+  const targetH = targetW * aspect;
+  ctx.save();
+  ctx.imageSmoothingEnabled = false;
+  if (flipX) {
+    ctx.translate(cx, baseY);
+    ctx.scale(-1, 1);
+    ctx.drawImage(img, -targetW / 2, -targetH, targetW, targetH);
+  } else {
+    ctx.drawImage(img, cx - targetW / 2, baseY - targetH, targetW, targetH);
+  }
+  ctx.restore();
+}
+
+function drawPalmTree(ctx, x, baseY, scale, side = 1, sprites = null) {
+  if (sprites?.palmTree) {
+    const h = 155 * scale;
+    const w = h * (sprites.palmTree.width / sprites.palmTree.height);
+    drawSprite(ctx, sprites.palmTree, x, baseY + 2 * scale, w, side < 0);
+    return;
+  }
   const trunkH = 126 * scale;
   const trunkW = Math.max(2, 9 * scale);
   const lean = side * 12 * scale;
@@ -37,28 +58,15 @@ function drawPalmTree(ctx, x, baseY, scale, side = 1) {
   ctx.moveTo(x, baseY);
   ctx.quadraticCurveTo(x + lean * 0.4, baseY - trunkH * 0.5, x + lean, baseY - trunkH);
   ctx.stroke();
-
-  const topX = x + lean;
-  const topY = baseY - trunkH;
-  const leafR = 36 * scale;
-  for (let a = 0; a < 6; a++) {
-    const ang = -Math.PI * 0.95 + a * 0.44;
-    ctx.fillStyle = a % 2 === 0 ? '#15803D' : '#16A34A';
-    ctx.beginPath();
-    ctx.ellipse(
-      topX + Math.cos(ang) * leafR * 0.68,
-      topY + Math.sin(ang) * leafR * 0.42 + 4 * scale,
-      leafR * 0.72,
-      Math.max(2, 7.5 * scale),
-      ang,
-      0,
-      Math.PI * 2
-    );
-    ctx.fill();
-  }
 }
 
-function drawUtilityPole(ctx, x, baseY, scale) {
+function drawUtilityPole(ctx, x, baseY, scale, sprites = null) {
+  if (sprites?.utilityPole) {
+    const h = 150 * scale;
+    const w = h * (sprites.utilityPole.width / sprites.utilityPole.height);
+    drawSprite(ctx, sprites.utilityPole, x, baseY + 2 * scale, w, false);
+    return;
+  }
   const h = 115 * scale;
   const w = Math.max(1.5, 4 * scale);
   ctx.fillStyle = '#713F12';
@@ -66,180 +74,59 @@ function drawUtilityPole(ctx, x, baseY, scale) {
   ctx.fillRect(x - 16 * scale, baseY - h + 6 * scale, 32 * scale, Math.max(1.5, 3 * scale));
 }
 
-function drawRamp(ctx, cx, y, halfW, scale) {
-  // Strictly 1 lane wide (~0.52 of halfW)
-  const w = halfW * 0.52;
-  const h = 44 * scale;
-  const topW = w * 0.82;
+function drawBush(ctx, x, baseY, scale, side = 1, sprites = null) {
+  if (!sprites?.bush) return;
+  const w = 88 * scale;
+  drawSprite(ctx, sprites.bush, x, baseY + 3 * scale, w, side < 0);
+}
+
+function drawRamp(ctx, cx, y, halfW, scale, sprites = null) {
+  // Strictly 1 lane wide (~0.56 of halfW)
+  const w = halfW * 0.56;
+  ctx.fillStyle = 'rgba(0,0,0,0.34)';
+  ctx.fillRect(cx - w * 0.48, y - 2 * scale, w * 0.96, 5 * scale);
+  if (sprites?.ramp) {
+    drawSprite(ctx, sprites.ramp, cx, y + 2 * scale, w, false);
+  }
+}
+
+function drawRoadwork(ctx, cx, y, halfW, scale, sprites = null) {
+  // Occupies 2 full adjacent lanes (~1.24 * halfW)
+  const w = halfW * 1.24;
   ctx.fillStyle = 'rgba(0,0,0,0.38)';
-  ctx.fillRect(cx - w / 2 - 2 * scale, y - 2 * scale, w + 4 * scale, 5 * scale);
-
-  // Side wood thickness
-  ctx.fillStyle = '#92400E';
-  ctx.beginPath();
-  ctx.moveTo(cx - w / 2, y);
-  ctx.lineTo(cx + w / 2, y);
-  ctx.lineTo(cx + topW / 2, y - h);
-  ctx.lineTo(cx - topW / 2, y - h);
-  ctx.closePath();
-  ctx.fill();
-
-  // Plank surface
-  ctx.fillStyle = '#D97706';
-  ctx.beginPath();
-  ctx.moveTo(cx - w * 0.44, y - 2 * scale);
-  ctx.lineTo(cx + w * 0.44, y - 2 * scale);
-  ctx.lineTo(cx + topW * 0.45, y - h + 3 * scale);
-  ctx.lineTo(cx - topW * 0.45, y - h + 3 * scale);
-  ctx.closePath();
-  ctx.fill();
-
-  // Metal coping lip
-  ctx.fillStyle = '#E2E8F0';
-  ctx.fillRect(cx - topW / 2, y - h - 2 * scale, topW, Math.max(2, 4.5 * scale));
-
-  // Yellow launch chevron
-  ctx.fillStyle = '#FEF08A';
-  ctx.beginPath();
-  ctx.moveTo(cx, y - h * 0.78);
-  ctx.lineTo(cx - w * 0.22, y - h * 0.34);
-  ctx.lineTo(cx + w * 0.22, y - h * 0.34);
-  ctx.closePath();
-  ctx.fill();
-}
-
-function drawRoadwork(ctx, cx, y, halfW, scale) {
-  // Occupies 2 full adjacent lanes (~1.22 * halfW)
-  const w = halfW * 1.22;
-  const h = 40 * scale;
-
-  // Torn asphalt patch underneath
-  ctx.fillStyle = '#1E293B';
-  ctx.beginPath();
-  ctx.ellipse(cx, y - 3 * scale, w * 0.48, 12 * scale, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Shadow
-  ctx.fillStyle = 'rgba(0,0,0,0.42)';
-  ctx.fillRect(cx - w / 2, y - 2 * scale, w, 5 * scale);
-
-  // Two striped orange/white construction barriers side by side
-  const barrierW = w * 0.46;
-  for (const offset of [-w * 0.26, w * 0.26]) {
-    const bx = cx + offset;
-    ctx.fillStyle = '#334155';
-    ctx.fillRect(bx - barrierW * 0.4, y - h * 0.42, 5 * scale, h * 0.42);
-    ctx.fillRect(bx + barrierW * 0.4 - 5 * scale, y - h * 0.42, 5 * scale, h * 0.42);
-
-    ctx.fillStyle = '#EA580C';
-    ctx.fillRect(bx - barrierW / 2, y - h, barrierW, h * 0.58);
-    ctx.fillStyle = '#F8FAFC';
-    ctx.fillRect(bx - barrierW * 0.28, y - h, barrierW * 0.18, h * 0.58);
-    ctx.fillRect(bx + barrierW * 0.1, y - h, barrierW * 0.18, h * 0.58);
-    ctx.strokeStyle = '#0F172A';
-    ctx.lineWidth = Math.max(1, 1.4 * scale);
-    ctx.strokeRect(bx - barrierW / 2, y - h, barrierW, h * 0.58);
-  }
-
-  // Traffic cones at edges & center
-  for (const coneOffset of [-w * 0.47, 0, w * 0.47]) {
-    const kx = cx + coneOffset;
-    const cw = 12 * scale;
-    const ch = 22 * scale;
-    ctx.fillStyle = '#F97316';
-    ctx.beginPath();
-    ctx.moveTo(kx - cw / 2, y);
-    ctx.lineTo(kx + cw / 2, y);
-    ctx.lineTo(kx + cw * 0.18, y - ch);
-    ctx.lineTo(kx - cw * 0.18, y - ch);
-    ctx.closePath();
-    ctx.fill();
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fillRect(kx - cw * 0.28, y - ch * 0.55, cw * 0.56, ch * 0.22);
+  ctx.fillRect(cx - w * 0.49, y - 2 * scale, w * 0.98, 5 * scale);
+  if (sprites?.roadwork) {
+    const unitW = halfW * 0.64;
+    drawSprite(ctx, sprites.roadwork, cx - unitW * 0.45, y + 2 * scale, unitW, false);
+    drawSprite(ctx, sprites.roadwork, cx + unitW * 0.45, y + 2 * scale, unitW, false);
   }
 }
 
-function drawPuddle(ctx, cx, y, halfW, scale) {
+function drawPuddle(ctx, cx, y, halfW, scale, sprites = null) {
+  const w = halfW * 0.56;
+  if (sprites?.puddle) {
+    drawSprite(ctx, sprites.puddle, cx, y + 6 * scale, w, false);
+    return;
+  }
   const rx = halfW * 0.26;
   const ry = 13 * scale;
   ctx.fillStyle = 'rgba(2, 132, 199, 0.72)';
   ctx.beginPath();
   ctx.ellipse(cx, y, rx, ry, 0, 0, Math.PI * 2);
   ctx.fill();
-  ctx.beginPath();
-  ctx.ellipse(cx + rx * 0.35, y + ry * 0.25, rx * 0.55, ry * 0.65, 0, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = 'rgba(186, 230, 253, 0.9)';
-  ctx.lineWidth = Math.max(1, 1.6 * scale);
-  ctx.stroke();
-  ctx.fillStyle = 'rgba(224, 242, 254, 0.6)';
-  ctx.beginPath();
-  ctx.ellipse(cx - rx * 0.25, y - ry * 0.22, rx * 0.34, ry * 0.25, 0, 0, Math.PI * 2);
-  ctx.fill();
 }
 
-function drawCar(ctx, cx, y, halfW, scale, variant = 'silver') {
-  const w = halfW * 0.48;
-  const h = 58 * scale;
-  const body = variant === 'red' ? '#DC2626' : variant === 'blue' ? '#2563EB' : '#CBD5E1';
-  const dark = variant === 'red' ? '#991B1B' : variant === 'blue' ? '#1E40AF' : '#64748B';
-
-  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+function drawCar(ctx, cx, y, halfW, scale, variant = 'silver', sprites = null) {
+  const w = halfW * 0.54;
+  ctx.fillStyle = 'rgba(0,0,0,0.42)';
   ctx.beginPath();
-  ctx.ellipse(cx, y, w * 0.56, 8 * scale, 0, 0, Math.PI * 2);
+  ctx.ellipse(cx, y + 1 * scale, w * 0.52, 7 * scale, 0, 0, Math.PI * 2);
   ctx.fill();
 
-  // Tires
-  ctx.fillStyle = '#0F172A';
-  ctx.fillRect(cx - w * 0.47, y - 14 * scale, w * 0.17, 14 * scale);
-  ctx.fillRect(cx + w * 0.3, y - 14 * scale, w * 0.17, 14 * scale);
-
-  // Bumper & Hood
-  ctx.fillStyle = dark;
-  ctx.fillRect(cx - w * 0.48, y - h * 0.5, w * 0.96, h * 0.4);
-  ctx.fillStyle = body;
-  ctx.fillRect(cx - w * 0.46, y - h * 0.56, w * 0.92, h * 0.34);
-
-  // Side mirrors
-  ctx.fillStyle = dark;
-  ctx.fillRect(cx - w * 0.54, y - h * 0.64, w * 0.08, 6 * scale);
-  ctx.fillRect(cx + w * 0.46, y - h * 0.64, w * 0.08, 6 * scale);
-
-  // Cabin & Windshield
-  ctx.fillStyle = body;
-  ctx.beginPath();
-  ctx.moveTo(cx - w * 0.36, y - h * 0.56);
-  ctx.lineTo(cx + w * 0.36, y - h * 0.56);
-  ctx.lineTo(cx + w * 0.27, y - h);
-  ctx.lineTo(cx - w * 0.27, y - h);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.fillStyle = '#1E293B';
-  ctx.beginPath();
-  ctx.moveTo(cx - w * 0.31, y - h * 0.59);
-  ctx.lineTo(cx + w * 0.31, y - h * 0.59);
-  ctx.lineTo(cx + w * 0.22, y - h * 0.92);
-  ctx.lineTo(cx - w * 0.22, y - h * 0.92);
-  ctx.closePath();
-  ctx.fill();
-
-  // Windshield glare
-  ctx.fillStyle = 'rgba(148, 163, 184, 0.35)';
-  ctx.beginPath();
-  ctx.moveTo(cx - w * 0.22, y - h * 0.62);
-  ctx.lineTo(cx - w * 0.04, y - h * 0.62);
-  ctx.lineTo(cx - w * 0.08, y - h * 0.89);
-  ctx.lineTo(cx - w * 0.18, y - h * 0.89);
-  ctx.closePath();
-  ctx.fill();
-
-  // Grille & Headlights
-  ctx.fillStyle = '#0F172A';
-  ctx.fillRect(cx - w * 0.18, y - h * 0.35, w * 0.36, h * 0.15);
-  ctx.fillStyle = '#FEF08A';
-  ctx.fillRect(cx - w * 0.42, y - h * 0.4, w * 0.16, h * 0.13);
-  ctx.fillRect(cx + w * 0.26, y - h * 0.4, w * 0.16, h * 0.13);
+  const carImg = variant === 'red' ? sprites?.carRed : sprites?.carSilver;
+  if (carImg) {
+    drawSprite(ctx, carImg, cx, y + 2 * scale, w, false);
+  }
 }
 
 export default function AsphaltOllie({
@@ -605,14 +492,21 @@ export default function AsphaltOllie({
       ctx.stroke();
 
       // Passing palm trees & utility poles
+      // Passing palm trees, bushes & utility poles (far-to-near)
+      const sceneryItems = [];
       for (let t = 0; t < 7; t++) {
         const tz = 1.4 + ((t * 2.5 - (scroll % 2.5) + 17.5) % 17.5);
+        sceneryItems.push({ t, tz });
+      }
+      sceneryItems.sort((a, b) => b.tz - a.tz);
+      for (const { t, tz } of sceneryItems) {
         const tp = projectZ(tz, curve);
-        drawPalmTree(ctx, tp.centerX + tp.halfW * 1.24, tp.y, tp.scale * 0.9, 1);
+        drawBush(ctx, tp.centerX + tp.halfW * 1.32, tp.y, tp.scale * 0.9, 1, sprites);
+        drawPalmTree(ctx, tp.centerX + tp.halfW * 1.24, tp.y, tp.scale * 0.9, 1, sprites);
         if (t % 2 === 0) {
-          drawUtilityPole(ctx, tp.centerX + tp.halfW * 1.42, tp.y, tp.scale * 0.95);
+          drawUtilityPole(ctx, tp.centerX + tp.halfW * 1.45, tp.y, tp.scale * 0.95, sprites);
         } else {
-          drawPalmTree(ctx, tp.centerX - tp.halfW * 1.26, tp.y, tp.scale * 0.85, -1);
+          drawPalmTree(ctx, tp.centerX - tp.halfW * 1.28, tp.y, tp.scale * 0.85, -1, sprites);
         }
       }
 
@@ -622,18 +516,32 @@ export default function AsphaltOllie({
         for (const obj of sorted) {
           const p = projectZ(obj.z, curve);
           const ox = p.centerX + obj.x * p.halfW * 0.84;
-          if (obj.type === 'puddle') drawPuddle(ctx, ox, p.y, p.halfW, p.scale);
-          else if (obj.type === 'ramp') drawRamp(ctx, ox, p.y, p.halfW, p.scale);
-          else if (obj.type === 'roadwork') drawRoadwork(ctx, ox, p.y, p.halfW, p.scale);
-          else if (obj.type === 'car') drawCar(ctx, ox, p.y, p.halfW, p.scale, obj.variant);
+          if (obj.type === 'puddle') drawPuddle(ctx, ox, p.y, p.halfW, p.scale, sprites);
+          else if (obj.type === 'ramp') drawRamp(ctx, ox, p.y, p.halfW, p.scale, sprites);
+          else if (obj.type === 'roadwork') drawRoadwork(ctx, ox, p.y, p.halfW, p.scale, sprites);
+          else if (obj.type === 'car') drawCar(ctx, ox, p.y, p.halfW, p.scale, obj.variant, sprites);
         }
       }
 
       // Skater
       const pp = projectZ(PLAYER_Z_POS, curve);
       const px = g ? pp.centerX + g.playerX * pp.halfW * 0.84 : W / 2;
-      const py = pp.y - (g ? g.playerZ * 115 : 0);
+      const cruiseBob = g && g.status === 'playing' && g.playerZ <= 0.06 ? Math.sin(g.elapsed * 14) * 1.8 : 0;
+      const py = pp.y - (g ? g.playerZ * 115 : 0) + cruiseBob;
       const shadowScale = g ? Math.max(0.4, 1 - g.playerZ * 0.55) : 1;
+
+      // Subtle asphalt speed lines behind wheels
+      if (g && g.status === 'playing' && g.playerZ <= 0.06) {
+        const streakOff = (g.elapsed * 40) % 12;
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.25)';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(px - 10, pp.y + 4 + streakOff * 0.3);
+        ctx.lineTo(px - 13, pp.y + 18 + streakOff * 0.3);
+        ctx.moveTo(px + 10, pp.y + 4 + streakOff * 0.3);
+        ctx.lineTo(px + 13, pp.y + 18 + streakOff * 0.3);
+        ctx.stroke();
+      }
 
       ctx.fillStyle = 'rgba(0,0,0,0.42)';
       ctx.beginPath();
@@ -650,7 +558,7 @@ export default function AsphaltOllie({
               : sprites?.straight;
 
       if (skaterImg) {
-        const sh = 118;
+        const sh = 122;
         const sw = (skaterImg.width / skaterImg.height) * sh;
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(skaterImg, px - sw / 2, py - sh + 6, sw, sh);
