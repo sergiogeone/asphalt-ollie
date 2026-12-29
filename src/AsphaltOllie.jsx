@@ -7,6 +7,7 @@ import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
+import pkg from '../package.json';
 import { sfx } from './sfx';
 import welcomeBg from './assets/welcome_bg.webp';
 import {
@@ -1468,13 +1469,16 @@ export default function AsphaltOllie({
               className="absolute inset-0 w-full h-full object-cover"
             />
             <div className="absolute inset-0 bg-gradient-to-b from-[#081020]/80 via-transparent to-[#081020]/85" />
-            <div className="relative z-10 pt-4">
+            <div className="relative z-10 pt-4 space-y-1.5">
               <h3
                 className="font-display text-3xl font-black tracking-tight text-white uppercase"
                 style={{ textShadow: '0 3px 0 #081020, 0 0 18px rgba(251, 191, 36, 0.55)' }}
               >
                 Asphalt Ollie 3D
               </h3>
+              <span className="inline-block font-mono text-[11px] font-bold tracking-wider text-cyan-200 bg-black/55 border border-white/15 px-2.5 py-0.5 rounded-full">
+                v{pkg.version}
+              </span>
             </div>
             <div className="relative z-10 pb-4">
               <button
@@ -1527,6 +1531,7 @@ export default function AsphaltOllie({
                   </button>
                 )}
               </div>
+              <span className="font-mono text-[10px] text-zinc-500">v{pkg.version}</span>
             </div>
           </div>
         )}
