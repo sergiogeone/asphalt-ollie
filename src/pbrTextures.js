@@ -466,6 +466,23 @@ export function createRampPBR(anisotropy = 4) {
   ctx.fillStyle = '#1E293B';
   ctx.fillRect(0, stripeH, size, 4);
 
+  // Bright yellow forward-pointing chevron arrows so narrow ramps read clearly from afar
+  for (const cy of [90, 148, 206]) {
+    ctx.beginPath();
+    ctx.moveTo(size * 0.5, cy - 26);
+    ctx.lineTo(size * 0.82, cy + 6);
+    ctx.lineTo(size * 0.68, cy + 18);
+    ctx.lineTo(size * 0.5, cy);
+    ctx.lineTo(size * 0.32, cy + 18);
+    ctx.lineTo(size * 0.18, cy + 6);
+    ctx.closePath();
+    ctx.fillStyle = '#FACC15';
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#0F172A';
+    ctx.stroke();
+  }
+
   // Subtle screw heads along plank seams
   ctx.fillStyle = '#475569';
   for (let px = 16; px < size; px += 64) {

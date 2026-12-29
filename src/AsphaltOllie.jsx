@@ -933,11 +933,13 @@ export default function AsphaltOllie({
         }
         updatePalmInstances();
 
-        // Spawn obstacles & ramps (no lethal obstacles in first 175m; always leave at least 1 passable lane & avoid long empty gaps)
+        // Spawn obstacles & ramps (no lethal obstacles in first 175m; always leave at least 1 passable lane)
         g.spawnTimer -= dt;
         if (g.spawnTimer <= 0) {
           const safeIntro = g.distance < 175;
+          const RAMP_LANES_X = [-LANES_X[2] / 2, LANES_X[2] / 2]; // -1.3, +1.3 (centered on lane lines)
           const blockedLanes = new Set();
+          let rampLandingClear = true;
           for (const o of g.objects) {
             if ((o.type === 'car' || o.type === 'roadwork') && o.z < -68) {
               for (let li = 0; li < LANES_X.length; li++) {
@@ -946,28 +948,32 @@ export default function AsphaltOllie({
                 }
               }
             }
+            if (o.type === 'ramp' && o.z > Z_SPAWN + 12 && o.z < Z_SPAWN + 52) {
+              rampLandingClear = false;
+            }
           }
           const freeLanes = [0, 1, 2].filter((li) => !blockedLanes.has(li));
           const roll = Math.random();
 
           if (safeIntro) {
-            // Intro 0–175m: only ramps and puddles
-            const laneX = LANES_X[Math.floor(Math.random() * LANES_X.length)];
-            if (roll < 0.45) {
+            // Intro 0–175m: only narrow lane-line ramps and puddles
+            if (roll < 0.48) {
+              const rampX = RAMP_LANES_X[Math.random() < 0.5 ? 0 : 1];
               const rampMesh = createRampMesh(rampDeckMat);
-              rampMesh.position.set(laneX, 0, Z_SPAWN);
+              rampMesh.position.set(rampX, 0, Z_SPAWN);
               objectsGroup.add(rampMesh);
               g.objects.push({
                 type: 'ramp',
-                x: laneX,
+                x: rampX,
                 z: Z_SPAWN,
-                halfW: 1.15,
+                halfW: 0.45,
                 halfD: 1.6,
                 hit: false,
                 mesh: rampMesh
               });
               g.spawnTimer = 0.85;
             } else {
+              const laneX = LANES_X[Math.floor(Math.random() * LANES_X.length)];
               const puddleMesh = createPuddleMesh();
               puddleMesh.position.set(laneX, 0, Z_SPAWN);
               objectsGroup.add(puddleMesh);
@@ -982,17 +988,9 @@ export default function AsphaltOllie({
               });
               g.spawnTimer = 0.7;
             }
-          } else if (roll < 0.36 && (freeLanes.includes(0) || freeLanes.includes(2))) {
-            // 2-lane roadwork + 1-lane ramp ahead of it, always leaving the 3rd lane completely open
-            const canLeftPair = freeLanes.includes(2);
-            const canRightPair = freeLanes.includes(0);
-            const leftPair =
-              canLeftPair && canRightPair ? Math.random() < 0.5 : canLeftPair;
-            const workX = leftPair ? -LANES_X[2] / 2 : LANES_X[2] / 2;
-            const rampX = leftPair
-              ? (Math.random() < 0.5 ? LANES_X[0] : LANES_X[1])
-              : (Math.random() < 0.5 ? LANES_X[1] : LANES_X[2]);
-
+          } else if (roll < 0.28) {
+            // Narrow ramp centered on a lane line (cars can pass on both sides; landing zone kept clear of barriers)
+            const rampX = RAMP_LANES_X[Math.random() < 0.5 ? 0 : 1];
             const rampMesh = createRampMesh(rampDeckMat);
             rampMesh.position.set(rampX, 0, Z_SPAWN);
             objectsGroup.add(rampMesh);
@@ -1000,28 +998,40 @@ export default function AsphaltOllie({
               type: 'ramp',
               x: rampX,
               z: Z_SPAWN,
-              halfW: 1.15,
+              halfW: 0.45,
               halfD: 1.6,
               hit: false,
               mesh: rampMesh
             });
+            g.spawnTimer = Math.max(0.45, 0.68 - g.elapsed * 0.002);
+          } else if (
+            roll < 0.52 &&
+            rampLandingClear &&
+            (freeLanes.includes(0) || freeLanes.includes(2))
+          ) {
+            // 2-lane roadwork barrier/cones (never in a ramp's landing zone, always leaves 3rd lane open)
+            const canLeftPair = freeLanes.includes(2);
+            const canRightPair = freeLanes.includes(0);
+            const leftPair =
+              canLeftPair && canRightPair ? Math.random() < 0.5 : canLeftPair;
+            const workX = leftPair ? -LANES_X[2] / 2 : LANES_X[2] / 2;
 
             const workMesh = createRoadworkMesh();
-            workMesh.position.set(workX, 0, Z_SPAWN - 16);
+            workMesh.position.set(workX, 0, Z_SPAWN);
             objectsGroup.add(workMesh);
             g.objects.push({
               type: 'roadwork',
               x: workX,
-              z: Z_SPAWN - 16,
+              z: Z_SPAWN,
               halfW: 2.35,
               halfD: 0.9,
               dodged: false,
               mesh: workMesh
             });
 
-            g.spawnTimer = Math.max(0.75, 1.05 - g.elapsed * 0.004);
-          } else if (roll < 0.76 && freeLanes.length >= 2) {
-            // Car in a free lane, always leaving at least 1 other lane open
+            g.spawnTimer = Math.max(0.65, 0.92 - g.elapsed * 0.004);
+          } else if (roll < 0.84 && freeLanes.length >= 2) {
+            // Car in a free lane (does not avoid ramps; passes cleanly on either side of lane-line ramps)
             const laneIdx = freeLanes[Math.floor(Math.random() * freeLanes.length)];
             const laneX = LANES_X[laneIdx];
             const variant = Math.random() < 0.5 ? 'silver' : 'red';
@@ -1032,7 +1042,7 @@ export default function AsphaltOllie({
               type: 'car',
               x: laneX,
               z: Z_SPAWN,
-              halfW: 0.95,
+              halfW: 0.84,
               halfD: 1.85,
               dodged: false,
               mesh: carMesh

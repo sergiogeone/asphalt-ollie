@@ -305,28 +305,28 @@ export function createRampMesh(rampDeckMat = null) {
   }
   sideShape.closePath();
 
-  const sideGeo = new THREE.ExtrudeGeometry(sideShape, { depth: 0.08, bevelEnabled: false });
+  const sideGeo = new THREE.ExtrudeGeometry(sideShape, { depth: 0.06, bevelEnabled: false });
   sideGeo.rotateY(Math.PI / 2);
   sideGeo.translate(0, 0, 1.6);
 
   const leftSide = new THREE.Mesh(sideGeo, frameMat);
-  leftSide.position.x = -1.07;
+  leftSide.position.x = -0.43;
   leftSide.castShadow = true;
   leftSide.receiveShadow = true;
   const rightSide = new THREE.Mesh(sideGeo, frameMat);
-  rightSide.position.x = 0.99;
+  rightSide.position.x = 0.37;
   rightSide.castShadow = true;
   rightSide.receiveShadow = true;
   g.add(leftSide, rightSide);
 
   // Back wall (-Z)
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(2.14, 1.05, 0.08), frameMat);
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.86, 1.05, 0.08), frameMat);
   backWall.position.set(0, 0.525, -1.56);
   backWall.castShadow = true;
   g.add(backWall);
 
-  // Curved UV-mapped sloped deck (v=1 at top launch lip -> yellow/black hazard stripes)
-  const deckGeo = new THREE.PlaneGeometry(2.06, 3.2, 1, 10);
+  // Curved UV-mapped sloped deck (v=1 at top launch lip -> yellow/black hazard stripes & yellow arrows)
+  const deckGeo = new THREE.PlaneGeometry(0.80, 3.2, 1, 10);
   const dPos = deckGeo.attributes.position;
   for (let i = 0; i < dPos.count; i++) {
     const x = dPos.getX(i);
@@ -343,45 +343,45 @@ export function createRampMesh(rampDeckMat = null) {
   g.add(deckMesh);
 
   // Brushed steel entry plate at bottom (+Z)
-  const entryPlate = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.025, 0.24), steelMat);
+  const entryPlate = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.025, 0.24), steelMat);
   entryPlate.position.set(0, 0.015, 1.56);
   entryPlate.rotation.x = 0.14;
   entryPlate.receiveShadow = true;
   g.add(entryPlate);
 
   // Round brushed steel coping pipe at top launch lip (-Z)
-  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.16, 12), steelMat);
+  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.90, 12), steelMat);
   coping.rotation.z = Math.PI / 2;
   coping.position.set(0, 1.06, -1.58);
   coping.castShadow = true;
   g.add(coping);
 
-  // Luminous emissive edges so the ramp is unmistakably readable as a usable jump
+  // Luminous emissive cyan edges so the narrow ramp is unmistakably readable as a target from afar
   const glowMat = new THREE.MeshStandardMaterial({
     color: 0x38bdf8,
     emissive: 0x0ea5e9,
-    emissiveIntensity: 1.45,
+    emissiveIntensity: 1.75,
     roughness: 0.2,
     metalness: 0.1
   });
-  const lipGlow = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.045, 0.09), glowMat);
-  lipGlow.position.set(0, 1.065, -1.50);
+  const lipGlow = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.055, 0.10), glowMat);
+  lipGlow.position.set(0, 1.07, -1.50);
   g.add(lipGlow);
 
-  const entryGlow = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.025, 0.08), glowMat);
+  const entryGlow = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.03, 0.09), glowMat);
   entryGlow.position.set(0, 0.022, 1.56);
   g.add(entryGlow);
 
   // Glowing side-edge strips following the ramp curve
-  const railGeo = new THREE.BoxGeometry(0.045, 0.045, 3.24);
-  for (const sx of [-1.01, 1.01]) {
+  const railGeo = new THREE.BoxGeometry(0.05, 0.05, 3.24);
+  for (const sx of [-0.40, 0.40]) {
     const rail = new THREE.Mesh(railGeo, glowMat);
     rail.position.set(sx, 0.54, 0);
     rail.rotation.x = 0.32;
     g.add(rail);
   }
 
-  g.add(createContactShadow(2.4, 3.5));
+  g.add(createContactShadow(1.05, 3.5));
 
   return g;
 }
@@ -577,8 +577,11 @@ export function createCarMesh(variant = 'silver') {
   g.userData.wheels = wheels;
 
   // Contact shadow
-  const shadow = createContactShadow(2.3, 4.3);
+  const shadow = createContactShadow(2.1, 4.3);
   g.add(shadow);
+
+  // Occupy ~2/3 of a 2.6m lane (1.70m) so cars pass cleanly on both sides of 0.86m lane-line ramps
+  g.scale.x = 0.86;
 
   return g;
 }
