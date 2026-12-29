@@ -43,27 +43,36 @@ export async function loadGameModels(pbrMats = null) {
   const skaterRoot = skaterGltf.scene;
   const skateWheels = [];
   let skaterRig = skaterRoot;
+  const rig = {};
+  const nodeMap = {
+    BoardGroup: 'board',
+    BodyGroup: 'body',
+    TorsoGroup: 'torso',
+    LeftLeg: 'leftLeg',
+    LeftLeg_Knee: 'leftKnee',
+    RightLeg: 'rightLeg',
+    RightLeg_Knee: 'rightKnee',
+    LeftArm: 'leftArm',
+    RightArm: 'rightArm',
+    HeadGroup: 'head'
+  };
+
   skaterRoot.traverse((obj) => {
     if (obj.isMesh) {
       obj.castShadow = true;
       obj.receiveShadow = true;
     }
     if (obj.name === 'SkaterRig') skaterRig = obj;
+    if (obj.name && nodeMap[obj.name]) {
+      const key = nodeMap[obj.name];
+      rig[key] = obj;
+      obj.userData.restPos = obj.position.clone();
+      obj.userData.restRot = obj.rotation.clone();
+    }
     if (obj.name && obj.name.startsWith('SkateWheel_')) {
       skateWheels.push(obj);
     }
   });
-
-  const mixer = new THREE.AnimationMixer(skaterRoot);
-  const cruiseClip = THREE.AnimationClip.findByName(skaterGltf.animations, 'cruise');
-  const ollieClip = THREE.AnimationClip.findByName(skaterGltf.animations, 'ollie');
-  const cruiseAction = cruiseClip ? mixer.clipAction(cruiseClip) : null;
-  const ollieAction = ollieClip ? mixer.clipAction(ollieClip) : null;
-  if (cruiseAction) cruiseAction.play();
-  if (ollieAction) {
-    ollieAction.setLoop(THREE.LoopOnce, 1);
-    ollieAction.clampWhenFinished = false;
-  }
 
   const palmTemplate = palmGltf.scene;
   palmTemplate.traverse((obj) => {
@@ -81,9 +90,7 @@ export async function loadGameModels(pbrMats = null) {
       root: skaterRoot,
       skater: skaterRig,
       wheels: skateWheels,
-      mixer,
-      cruiseAction,
-      ollieAction,
+      rig,
       shadow: createContactShadow(0.75, 1.2)
     },
     palmTemplate

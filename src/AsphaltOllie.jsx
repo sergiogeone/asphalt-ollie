@@ -209,7 +209,11 @@ export default function AsphaltOllie({
       bonusPoints: 0,
       score: 0,
       playerX: 0,
+      prevPlayerX: 0,
       steerDir: 0,
+      smoothCarve: 0,
+      pushTimer: 2.4,
+      pushPhase: 0,
       playerY: 0,
       playerVy: 0,
       baseSpeed: 22,
@@ -1006,37 +1010,127 @@ export default function AsphaltOllie({
         }
       }
 
-      // Animate Skater (glTF AnimationMixer + spinning wheels + carve lean) & 3rd-person Camera
+      // Continuous procedural skating animation: sway, knee flex, board tilt, periodic push, & carving
       const px = g ? g.playerX : 0;
       const py = g ? g.playerY : 0;
       const steer = g ? g.steerDir : 0;
       const tNow = now * 0.001;
       const isPlaying = Boolean(g && g.status === 'playing');
-      const cruiseBob = isPlaying && py <= 0.05 ? Math.sin(tNow * 14) * 0.025 : 0;
 
-      if (skaterModel.mixer && isPlaying) {
-        skaterModel.mixer.update(dt * (g.speed / 22));
-      }
-      if (skaterModel.wheels && isPlaying) {
-        for (const w of skaterModel.wheels) {
-          w.rotation.x -= g.speed * dt * 3.8;
+      let carve = 0;
+      let pushWeight = 0;
+      let pushSweep = 0;
+
+      if (g && isPlaying) {
+        const vx = (px - (g.prevPlayerX ?? px)) / dt;
+        g.prevPlayerX = px;
+        const targetCarve =
+          steer !== 0 ? Math.max(-1, Math.min(1, steer)) : Math.max(-1, Math.min(1, vx / 8.0));
+        g.smoothCarve += (targetCarve - g.smoothCarve) * (1 - Math.exp(-9.0 * dt));
+        carve = g.smoothCarve;
+
+        if (py <= 0.04 && Math.abs(carve) < 0.35 && g.pushPhase === 0) {
+          g.pushTimer -= dt;
+          if (g.pushTimer <= 0) {
+            g.pushPhase = 0.001;
+            g.pushTimer = 4.6 + Math.random() * 1.4;
+          }
+        }
+        if (g.pushPhase > 0) {
+          g.pushPhase += dt / 0.85;
+          if (g.pushPhase >= 1 || py > 0.12) {
+            g.pushPhase = 0;
+          } else {
+            pushWeight = Math.sin(g.pushPhase * Math.PI);
+            pushSweep = Math.sin(g.pushPhase * Math.PI * 2);
+          }
         }
       }
 
-      skaterModel.root.position.set(px, py + cruiseBob, Z_PLAYER);
+      if (skaterModel.wheels && isPlaying) {
+        for (const w of skaterModel.wheels) {
+          w.rotation.x -= g.speed * dt * 5.2;
+        }
+      }
+
+      const terrainBump =
+        isPlaying && py <= 0.04 ? Math.sin(tNow * 9.5) * 0.55 + Math.sin(tNow * 15.8) * 0.45 : 0;
+      const airBlend = Math.min(1, py / 0.65);
+
+      skaterModel.root.position.set(px, py + terrainBump * 0.012, Z_PLAYER);
       skaterModel.shadow.position.set(px, 0.02, Z_PLAYER);
       const shadowScale = Math.max(0.45, 1 - py * 0.16);
       skaterModel.shadow.scale.set(shadowScale, shadowScale, 1);
 
-      // Lean into carve + ollie pitch
-      const targetRoll = -steer * 0.24;
-      skaterModel.skater.rotation.z += (targetRoll - skaterModel.skater.rotation.z) * 0.22;
-      const targetPitch = py > 0.1 ? Math.min(0.45, (g?.playerVy || 0) * 0.035) : 0;
-      skaterModel.skater.rotation.x += (targetPitch - skaterModel.skater.rotation.x) * 0.2;
+      // Carving lean of whole body + slight turn yaw
+      skaterModel.skater.rotation.z = -carve * 0.32;
+      skaterModel.skater.rotation.y = -carve * 0.14;
+      skaterModel.skater.rotation.x = airBlend * Math.max(-0.2, Math.min(0.32, (g?.playerVy || 0) * 0.022));
 
-      if (skaterModel.leftArm && skaterModel.rightArm) {
-        skaterModel.leftArm.rotation.z = 0.42 + (py > 0.1 ? 0.55 : -steer * 0.2);
-        skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -steer * 0.2);
+      const rig = skaterModel.rig;
+      if (rig?.body) {
+        const swayPhase = tNow * 3.6;
+        const armSway = Math.sin(swayPhase);
+        const shoulderTwist = Math.cos(swayPhase);
+
+        // Board subtle tilt & carve lean + ollie pitch
+        if (rig.board) {
+          const bRest = rig.board.userData.restRot;
+          rig.board.rotation.z =
+            bRest.z - carve * 0.22 + (1 - airBlend) * Math.sin(tNow * 3.2) * 0.045;
+          rig.board.rotation.x =
+            bRest.x +
+            (airBlend > 0.05
+              ? Math.max(-0.25, Math.min(0.46, (g?.playerVy || 0) * 0.032))
+              : terrainBump * 0.025);
+        }
+
+        // Body center of gravity: dips on terrain bumps, push, and landing
+        const bodyRestY = rig.body.userData.restPos.y;
+        rig.body.position.y =
+          bodyRestY - Math.max(0, terrainBump) * 0.018 - pushWeight * 0.042 + airBlend * 0.09;
+
+        // Torso & shoulders gentle sway + forward lean during push + carve lean
+        if (rig.torso) {
+          const tRest = rig.torso.userData.restRot;
+          rig.torso.rotation.x = tRest.x - pushWeight * 0.22 - Math.abs(carve) * 0.08;
+          rig.torso.rotation.y = tRest.y + shoulderTwist * 0.075 - carve * 0.12;
+          rig.torso.rotation.z = tRest.z + armSway * 0.05 - carve * 0.12;
+        }
+
+        // Knees flex continuously with terrain + back foot drops to asphalt to push
+        if (rig.leftLeg && rig.leftKnee) {
+          const lRest = rig.leftLeg.userData.restRot;
+          const lkRest = rig.leftKnee.userData.restRot;
+          rig.leftLeg.rotation.x = lRest.x + terrainBump * 0.05 + pushWeight * 0.14 + airBlend * 0.35;
+          rig.leftKnee.rotation.x = lkRest.x - terrainBump * 0.09 - pushWeight * 0.2 - airBlend * 0.45;
+        }
+        if (rig.rightLeg && rig.rightKnee) {
+          const rRest = rig.rightLeg.userData.restRot;
+          const rkRest = rig.rightKnee.userData.restRot;
+          rig.rightLeg.rotation.x =
+            rRest.x + terrainBump * 0.05 - pushWeight * 0.56 + pushSweep * 0.32 + airBlend * 0.3;
+          rig.rightLeg.rotation.z = rRest.z + pushWeight * 0.24;
+          rig.rightKnee.rotation.x =
+            rkRest.x - terrainBump * 0.09 + pushWeight * 0.56 - airBlend * 0.42;
+        }
+
+        // Loose balancing arms swaying continuously + counter-balance on push, carve, & ollie
+        if (rig.leftArm && rig.rightArm) {
+          const laRest = rig.leftArm.userData.restRot;
+          const raRest = rig.rightArm.userData.restRot;
+          rig.leftArm.rotation.x = laRest.x + armSway * 0.14 + pushWeight * 0.35;
+          rig.leftArm.rotation.z = laRest.z + shoulderTwist * 0.08 + airBlend * 0.58 - carve * 0.18;
+          rig.rightArm.rotation.x = raRest.x - armSway * 0.14 - pushWeight * 0.42;
+          rig.rightArm.rotation.z = raRest.z - shoulderTwist * 0.08 - airBlend * 0.58 - carve * 0.18;
+        }
+      } else {
+        const targetRoll = -carve * 0.28;
+        skaterModel.skater.rotation.z += (targetRoll - skaterModel.skater.rotation.z) * 0.22;
+        if (skaterModel.leftArm && skaterModel.rightArm) {
+          skaterModel.leftArm.rotation.z = 0.42 + (py > 0.1 ? 0.55 : -carve * 0.2);
+          skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -carve * 0.2);
+        }
       }
 
       // Third-person camera: subtle skating sway, speed-reactive FOV, dodge shake & edge blur
