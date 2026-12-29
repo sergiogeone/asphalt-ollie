@@ -313,10 +313,10 @@ export default function AsphaltOllie({
       if (isLeftKey(e)) keysRef.current.left = false;
       if (isRightKey(e)) keysRef.current.right = false;
     };
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     window.addEventListener('keyup', onKeyUp);
     return () => {
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
     };
   }, [resetAndStart, triggerManualOllie, togglePause]);
@@ -355,8 +355,8 @@ export default function AsphaltOllie({
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(56, W / H, 0.2, 165);
-    camera.position.set(0, 2.55, 4.15);
-    camera.lookAt(0, 0.95, -10.5);
+    camera.position.set(0, 2.55, 4.65);
+    camera.lookAt(0, 0.78, -9.5);
 
     // Golden afternoon coastal lighting (near-only shadow frustum for 60fps mobile)
     const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3b4252, 0.85);
@@ -1183,6 +1183,7 @@ export default function AsphaltOllie({
       // Animation states: cruise (bent knees + arm sway), push (ground-touching on speed change), carve, & ollie
       const px = g ? g.playerX : 0;
       const py = g ? g.playerY : 0;
+      const steer = g ? g.steerDir : 0;
       const tNow = now * 0.001;
       const isPlaying = Boolean(g && g.status === 'playing');
 
@@ -1471,7 +1472,7 @@ export default function AsphaltOllie({
       camera.position.y += (2.55 + py * 0.48 + swayY - camera.position.y) * 0.14;
       camera.position.x += shakeX;
       camera.position.y += shakeY;
-      camera.lookAt(px * 0.34 + shakeX * 0.4, 0.95 + py * 0.32 + shakeY * 0.4, -10.5);
+      camera.lookAt(px * 0.34 + shakeX * 0.4, 0.78 + py * 0.32 + shakeY * 0.4, -9.5);
       camera.rotation.z += swayRoll;
 
       uOceanTime.value = tNow;
@@ -1611,6 +1612,18 @@ export default function AsphaltOllie({
                 <span>{hud.distance} m</span>
                 {hud.slowed && <span className="text-yellow-300">FRENADO</span>}
               </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  togglePause();
+                }}
+                title="Pausa (P / Esc)"
+                aria-label="Pausa"
+                className="pointer-events-auto bg-slate-900/80 hover:bg-slate-800 text-zinc-200 px-2.5 py-1.5 rounded-lg border border-white/10 transition cursor-pointer"
+              >
+                ⏸
+              </button>
               <div className="bg-slate-900/80 text-white px-3 py-1.5 rounded-lg border border-white/10">
                 {hud.score} PTS
               </div>
