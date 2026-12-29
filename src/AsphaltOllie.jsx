@@ -292,8 +292,8 @@ export default function AsphaltOllie({
     pmrem.dispose();
 
     const camera = new THREE.PerspectiveCamera(54, W / H, 0.2, 165);
-    camera.position.set(0, 4.1, 6.2);
-    camera.lookAt(0, 1.3, -12);
+    camera.position.set(0, 4.35, 7.6);
+    camera.lookAt(0, 1.35, -14);
 
     // Golden afternoon coastal lighting (near-only shadow frustum for 60fps mobile)
     const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3b4252, 0.85);
@@ -1065,10 +1065,10 @@ export default function AsphaltOllie({
         (speedNorm - vignettePass.uniforms.uSpeedFactor.value) * 0.1;
 
       camera.position.x += (px * 0.44 + swayX - camera.position.x) * 0.14;
-      camera.position.y += (4.05 + py * 0.45 + swayY - camera.position.y) * 0.14;
+      camera.position.y += (4.35 + py * 0.45 + swayY - camera.position.y) * 0.14;
       camera.position.x += shakeX;
       camera.position.y += shakeY;
-      camera.lookAt(px * 0.24 + shakeX * 0.4, 1.2 + py * 0.3 + shakeY * 0.4, -14);
+      camera.lookAt(px * 0.24 + shakeX * 0.4, 1.35 + py * 0.3 + shakeY * 0.4, -14);
       camera.rotation.z += swayRoll;
 
       uOceanTime.value = tNow;
