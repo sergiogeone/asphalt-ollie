@@ -85,13 +85,15 @@ export async function loadGameModels(pbrMats = null) {
     }
   });
 
+  skaterRoot.scale.setScalar(0.96);
+
   return {
     skaterModel: {
       root: skaterRoot,
       skater: skaterRig,
       wheels: skateWheels,
       rig,
-      shadow: createContactShadow(0.75, 1.2)
+      shadow: createContactShadow(0.56, 1.12)
     },
     palmTemplate
   };

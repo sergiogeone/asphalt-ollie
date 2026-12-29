@@ -300,9 +300,9 @@ export default function AsphaltOllie({
     scene.environment = envRT.texture;
     pmrem.dispose();
 
-    const camera = new THREE.PerspectiveCamera(54, W / H, 0.2, 165);
-    camera.position.set(0, 4.35, 7.6);
-    camera.lookAt(0, 1.35, -14);
+    const camera = new THREE.PerspectiveCamera(56, W / H, 0.2, 165);
+    camera.position.set(0, 2.55, 4.15);
+    camera.lookAt(0, 0.95, -10.5);
 
     // Golden afternoon coastal lighting (near-only shadow frustum for 60fps mobile)
     const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3b4252, 0.85);
@@ -1119,9 +1119,12 @@ export default function AsphaltOllie({
       const airBlend = Math.min(1, py / 0.55);
 
       skaterModel.root.position.set(px, py + terrainBump * 0.012, Z_PLAYER);
-      skaterModel.shadow.position.set(px, 0.02, Z_PLAYER);
-      const shadowScale = Math.max(0.45, 1 - py * 0.16);
+      skaterModel.shadow.position.set(px, 0.016, Z_PLAYER);
+      const shadowScale = Math.max(0.45, 1 - py * 0.18);
       skaterModel.shadow.scale.set(shadowScale, shadowScale, 1);
+      if (skaterModel.shadow.material) {
+        skaterModel.shadow.material.opacity = Math.max(0.18, 0.85 - py * 0.28);
+      }
 
       // Carving lean of whole body + slight turn yaw
       skaterModel.skater.rotation.z = -carve * 0.32;
@@ -1263,7 +1266,7 @@ export default function AsphaltOllie({
         g.shake = 0;
       }
 
-      const targetFov = 54 + speedNorm * 14;
+      const targetFov = 56 + speedNorm * 12;
       if (Math.abs(camera.fov - targetFov) > 0.02) {
         camera.fov += (targetFov - camera.fov) * 0.08;
         camera.updateProjectionMatrix();
@@ -1271,11 +1274,11 @@ export default function AsphaltOllie({
       vignettePass.uniforms.uSpeedFactor.value +=
         (speedNorm - vignettePass.uniforms.uSpeedFactor.value) * 0.1;
 
-      camera.position.x += (px * 0.44 + swayX - camera.position.x) * 0.14;
-      camera.position.y += (4.35 + py * 0.45 + swayY - camera.position.y) * 0.14;
+      camera.position.x += (px * 0.68 + swayX - camera.position.x) * 0.14;
+      camera.position.y += (2.55 + py * 0.48 + swayY - camera.position.y) * 0.14;
       camera.position.x += shakeX;
       camera.position.y += shakeY;
-      camera.lookAt(px * 0.24 + shakeX * 0.4, 1.35 + py * 0.3 + shakeY * 0.4, -14);
+      camera.lookAt(px * 0.34 + shakeX * 0.4, 0.95 + py * 0.32 + shakeY * 0.4, -10.5);
       camera.rotation.z += swayRoll;
 
       uOceanTime.value = tNow;
