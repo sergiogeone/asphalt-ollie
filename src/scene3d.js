@@ -356,6 +356,31 @@ export function createRampMesh(rampDeckMat = null) {
   coping.castShadow = true;
   g.add(coping);
 
+  // Luminous emissive edges so the ramp is unmistakably readable as a usable jump
+  const glowMat = new THREE.MeshStandardMaterial({
+    color: 0x38bdf8,
+    emissive: 0x0ea5e9,
+    emissiveIntensity: 1.45,
+    roughness: 0.2,
+    metalness: 0.1
+  });
+  const lipGlow = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.045, 0.09), glowMat);
+  lipGlow.position.set(0, 1.065, -1.50);
+  g.add(lipGlow);
+
+  const entryGlow = new THREE.Mesh(new THREE.BoxGeometry(2.04, 0.025, 0.08), glowMat);
+  entryGlow.position.set(0, 0.022, 1.56);
+  g.add(entryGlow);
+
+  // Glowing side-edge strips following the ramp curve
+  const railGeo = new THREE.BoxGeometry(0.045, 0.045, 3.24);
+  for (const sx of [-1.01, 1.01]) {
+    const rail = new THREE.Mesh(railGeo, glowMat);
+    rail.position.set(sx, 0.54, 0);
+    rail.rotation.x = 0.32;
+    g.add(rail);
+  }
+
   g.add(createContactShadow(2.4, 3.5));
 
   return g;
@@ -646,20 +671,43 @@ export function createCurbSegmentMesh(isRed, length = 3.0) {
 
 export function createPuddleMesh() {
   const g = new THREE.Group();
-  const mat = new THREE.MeshPhongMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0284c7,
-    emissiveIntensity: 0.22,
-    shininess: 110,
+  const waterMat = new THREE.MeshPhysicalMaterial({
+    color: 0x164e63,
+    roughness: 0.04,
+    metalness: 0.14,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.02,
+    envMapIntensity: 2.4,
     transparent: true,
-    opacity: 0.82
+    opacity: 0.72
   });
-  const main = new THREE.Mesh(new THREE.CylinderGeometry(1.05, 1.05, 0.02, 16), mat);
-  main.scale.set(1.0, 1, 0.72);
+  const rimMat = new THREE.MeshBasicMaterial({
+    color: 0x7dd3fc,
+    transparent: true,
+    opacity: 0.24,
+    depthWrite: false
+  });
+
+  const main = new THREE.Mesh(new THREE.CircleGeometry(1.06, 20), waterMat);
+  main.rotation.x = -Math.PI / 2;
+  main.scale.set(1.05, 0.74, 1);
   main.position.y = 0.015;
-  const sub = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.65, 0.02, 14), mat);
-  sub.position.set(0.45, 0.016, 0.3);
-  g.add(main, sub);
+
+  const sub = new THREE.Mesh(new THREE.CircleGeometry(0.68, 16), waterMat);
+  sub.rotation.x = -Math.PI / 2;
+  sub.scale.set(1.1, 0.85, 1);
+  sub.position.set(0.42, 0.016, 0.26);
+
+  const sub2 = new THREE.Mesh(new THREE.CircleGeometry(0.48, 14), waterMat);
+  sub2.rotation.x = -Math.PI / 2;
+  sub2.position.set(-0.52, 0.016, -0.18);
+
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.98, 1.08, 22), rimMat);
+  rim.rotation.x = -Math.PI / 2;
+  rim.scale.set(1.05, 0.74, 1);
+  rim.position.y = 0.017;
+
+  g.add(main, sub, sub2, rim);
   return g;
 }
 

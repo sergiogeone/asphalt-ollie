@@ -312,7 +312,7 @@ export default function AsphaltOllie({
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x99cbe8);
-    scene.fog = new THREE.Fog(0xf0cba4, 42, 118);
+    scene.fog = new THREE.Fog(0xd8e8f4, 82, 185);
 
     const skyDome = createSkyDome();
     scene.add(skyDome);
@@ -354,7 +354,7 @@ export default function AsphaltOllie({
     composer.setPixelRatio(mobileDpr);
     composer.setSize(W, H);
     composer.addPass(new RenderPass(scene, camera));
-    const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.24, 0.45, 0.86);
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.13, 0.35, 0.92);
     composer.addPass(bloomPass);
     const vignettePass = new ShaderPass(RadialBlurVignetteShader);
     composer.addPass(vignettePass);
@@ -793,7 +793,7 @@ export default function AsphaltOllie({
 
       if (g && g.status === 'playing' && !modalOpenRef.current) {
         g.elapsed += dt;
-        g.baseSpeed = Math.min(44, 22 + g.elapsed * 0.24);
+        g.baseSpeed = Math.min(44, 19 + g.elapsed * 0.28);
         let targetSpeed = g.baseSpeed;
         if (g.slowTimer > 0) {
           g.slowTimer = Math.max(0, g.slowTimer - dt);
@@ -882,13 +882,61 @@ export default function AsphaltOllie({
         }
         updatePalmInstances();
 
-        // Spawn obstacles & ramps
+        // Spawn obstacles & ramps (no lethal obstacles in first 175m; always leave at least 1 passable lane)
         g.spawnTimer -= dt;
         if (g.spawnTimer <= 0) {
+          const safeIntro = g.distance < 175;
+          const blockedLanes = new Set();
+          for (const o of g.objects) {
+            if ((o.type === 'car' || o.type === 'roadwork') && o.z < -42) {
+              for (let li = 0; li < LANES_X.length; li++) {
+                if (Math.abs(LANES_X[li] - o.x) < o.halfW + 0.5) {
+                  blockedLanes.add(li);
+                }
+              }
+            }
+          }
+          const freeLanes = [0, 1, 2].filter((li) => !blockedLanes.has(li));
           const roll = Math.random();
-          if (roll < 0.38) {
-            // 2-lane roadwork + 1-lane ramp ahead of it
-            const leftPair = Math.random() < 0.5;
+
+          if (safeIntro) {
+            // Intro 0–175m: only ramps and puddles
+            const laneX = LANES_X[Math.floor(Math.random() * LANES_X.length)];
+            if (roll < 0.45) {
+              const rampMesh = createRampMesh(rampDeckMat);
+              rampMesh.position.set(laneX, 0, Z_SPAWN);
+              objectsGroup.add(rampMesh);
+              g.objects.push({
+                type: 'ramp',
+                x: laneX,
+                z: Z_SPAWN,
+                halfW: 1.15,
+                halfD: 1.6,
+                hit: false,
+                mesh: rampMesh
+              });
+              g.spawnTimer = 1.05;
+            } else {
+              const puddleMesh = createPuddleMesh();
+              puddleMesh.position.set(laneX, 0, Z_SPAWN);
+              objectsGroup.add(puddleMesh);
+              g.objects.push({
+                type: 'puddle',
+                x: laneX,
+                z: Z_SPAWN,
+                halfW: 1.05,
+                halfD: 1.0,
+                hit: false,
+                mesh: puddleMesh
+              });
+              g.spawnTimer = 0.85;
+            }
+          } else if (roll < 0.36 && (freeLanes.includes(0) || freeLanes.includes(2))) {
+            // 2-lane roadwork + 1-lane ramp ahead of it, only if the 3rd lane is free
+            const canLeftPair = freeLanes.includes(2); // lane 2 stays open
+            const canRightPair = freeLanes.includes(0); // lane 0 stays open
+            const leftPair =
+              canLeftPair && canRightPair ? Math.random() < 0.5 : canLeftPair;
             const workX = leftPair ? -LANES_X[2] / 2 : LANES_X[2] / 2;
             const rampX = leftPair
               ? (Math.random() < 0.5 ? LANES_X[0] : LANES_X[1])
@@ -921,8 +969,10 @@ export default function AsphaltOllie({
             });
 
             g.spawnTimer = Math.max(0.9, 1.35 - g.elapsed * 0.005);
-          } else if (roll < 0.72) {
-            const laneX = LANES_X[Math.floor(Math.random() * LANES_X.length)];
+          } else if (roll < 0.72 && freeLanes.length >= 2) {
+            // Car in a free lane, always leaving at least 1 other lane open
+            const laneIdx = freeLanes[Math.floor(Math.random() * freeLanes.length)];
+            const laneX = LANES_X[laneIdx];
             const variant = Math.random() < 0.5 ? 'silver' : 'red';
             const carMesh = createCarMesh(variant);
             carMesh.position.set(laneX, 0, Z_SPAWN);
