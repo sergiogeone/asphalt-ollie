@@ -13,12 +13,16 @@ import {
   ROAD_HALF_W,
   createBushMesh,
   createCarMesh,
+  createCurbSegmentMesh,
   createPalmTreeMesh,
   createPuddleMesh,
   createRampMesh,
+  createRoadSignMesh,
   createRoadworkMesh,
   createSkaterModel,
-  createUtilityPoleMesh
+  createStreetlightMesh,
+  createUtilityPoleMesh,
+  loadGameModels
 } from './scene3d';
 import {
   applyAntiTilingVariation,
@@ -264,6 +268,14 @@ export default function AsphaltOllie({
     const skyDome = createSkyDome();
     scene.add(skyDome);
 
+    // Environment reflection map from golden afternoon sky for car glass & metallic trims
+    const pmrem = new THREE.PMREMGenerator(renderer);
+    const envScene = new THREE.Scene();
+    envScene.add(skyDome.clone());
+    const envRT = pmrem.fromScene(envScene, 0.04);
+    scene.environment = envRT.texture;
+    pmrem.dispose();
+
     const camera = new THREE.PerspectiveCamera(56, W / H, 0.2, 165);
     camera.position.set(0, 4.1, 6.2);
     camera.lookAt(0, 1.3, -12);
@@ -400,12 +412,9 @@ export default function AsphaltOllie({
       scene.add(rail);
     }
 
-    // Scrolling road dashes, curbs, and roadside scenery
+    // Scrolling road dashes, volumetric beveled curbs, and roadside scenery
     const dashGeo = new THREE.PlaneGeometry(0.16, 2.4);
     const dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
-    const curbGeo = new THREE.BoxGeometry(0.35, 0.12, 3.0);
-    const curbRedMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.78 });
-    const curbWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.78 });
 
     const roadSegments = [];
     const SEGMENT_COUNT = 22;
@@ -422,10 +431,10 @@ export default function AsphaltOllie({
         seg.add(dash);
       }
 
-      const cMat = i % 2 === 0 ? curbRedMat : curbWhiteMat;
+      const isRed = i % 2 === 0;
       for (const cx of [-ROAD_HALF_W - 0.18, ROAD_HALF_W + 0.18]) {
-        const curb = new THREE.Mesh(curbGeo, cMat);
-        curb.position.set(cx, 0.06, 0);
+        const curb = createCurbSegmentMesh(isRed, 3.0);
+        curb.position.set(cx, 0, 0);
         seg.add(curb);
       }
 
@@ -433,8 +442,9 @@ export default function AsphaltOllie({
       roadSegments.push(seg);
     }
 
-    // Scenery pool (Palms, Utility Poles, Bushes)
+    // Scenery pool (glTF Palms, Streetlights, Road Signs, Utility Poles, Bushes)
     const sceneryPool = [];
+    const palmSlots = [];
     const SCENERY_COUNT = 12;
     const SCENERY_SPACING = 10.5;
     for (let i = 0; i < SCENERY_COUNT; i++) {
@@ -445,29 +455,66 @@ export default function AsphaltOllie({
       const rightPalm = createPalmTreeMesh(1, palmPbrMats);
       rightPalm.position.set(ROAD_HALF_W + 2.4, 0, 0);
       group.add(rightPalm);
+      palmSlots.push({ group, mesh: rightPalm, x: ROAD_HALF_W + 2.4, side: 1 });
 
       const bush = createBushMesh();
       bush.position.set(ROAD_HALF_W + 1.4, 0, -3.5);
       group.add(bush);
 
       if (i % 2 === 0) {
-        const pole = createUtilityPoleMesh();
-        pole.position.set(ROAD_HALF_W + 3.8, 0, -1.5);
-        group.add(pole);
+        const streetlight = createStreetlightMesh(1);
+        streetlight.position.set(ROAD_HALF_W + 0.85, 0, -1.2);
+        group.add(streetlight);
       } else {
         const leftPalm = createPalmTreeMesh(-1, palmPbrMats);
         leftPalm.position.set(-ROAD_HALF_W - 2.3, 0, 0);
         group.add(leftPalm);
+        palmSlots.push({ group, mesh: leftPalm, x: -ROAD_HALF_W - 2.3, side: -1 });
+      }
+
+      if (i % 3 === 0) {
+        const sign = createRoadSignMesh(i % 6 === 0 ? 'speed' : 'caution');
+        sign.position.set(ROAD_HALF_W + 0.95, 0, -4.8);
+        group.add(sign);
+      }
+
+      if (i % 4 === 1) {
+        const pole = createUtilityPoleMesh();
+        pole.position.set(ROAD_HALF_W + 3.8, 0, -2.0);
+        group.add(pole);
       }
 
       scene.add(group);
       sceneryPool.push(group);
     }
 
-    // Skater
-    const skaterModel = createSkaterModel();
+    // Skater (starts with procedural fallback, swaps in detailed animated glTF skater.glb)
+    let skaterModel = createSkaterModel();
     scene.add(skaterModel.root);
     scene.add(skaterModel.shadow);
+
+    let disposed = false;
+    loadGameModels(palmPbrMats)
+      .then(({ skaterModel: glbSkater, palmTemplate }) => {
+        if (disposed) return;
+        scene.remove(skaterModel.root);
+        scene.remove(skaterModel.shadow);
+        skaterModel = glbSkater;
+        scene.add(skaterModel.root);
+        scene.add(skaterModel.shadow);
+
+        for (const slot of palmSlots) {
+          slot.group.remove(slot.mesh);
+          const palm = palmTemplate.clone();
+          palm.position.set(slot.x, 0, 0);
+          if (slot.side < 0) palm.scale.x = -1;
+          slot.group.add(palm);
+          slot.mesh = palm;
+        }
+      })
+      .catch(() => {
+        // Keep procedural fallback if glTF load fails
+      });
 
     // Dynamic obstacle & particle groups
     const objectsGroup = new THREE.Group();
@@ -640,6 +687,11 @@ export default function AsphaltOllie({
           const objSpeed = obj.type === 'car' ? g.speed * 1.48 : g.speed;
           obj.z += objSpeed * dt;
           obj.mesh.position.z = obj.z;
+          if (obj.type === 'car' && obj.mesh.userData?.wheels) {
+            for (const w of obj.mesh.userData.wheels) {
+              w.rotation.x += objSpeed * dt * 2.4;
+            }
+          }
 
           if (obj.z > Z_DESPAWN) {
             objectsGroup.remove(obj.mesh);
@@ -655,6 +707,9 @@ export default function AsphaltOllie({
               obj.hit = true;
               g.playerVy = 14.5;
               g.bonusPoints += 50;
+              if (skaterModel.ollieAction) {
+                skaterModel.ollieAction.reset().play();
+              }
               sfx.ramp(mutedRef.current);
               pushPopup('OLLIE +50!', '#FDE047');
             } else if (obj.type === 'puddle' && !obj.hit && g.playerY < 0.45) {
@@ -712,12 +767,21 @@ export default function AsphaltOllie({
         }
       }
 
-      // Animate Skater & Camera smoothly
+      // Animate Skater (glTF AnimationMixer + spinning wheels + carve lean) & Camera
       const px = g ? g.playerX : 0;
       const py = g ? g.playerY : 0;
       const steer = g ? g.steerDir : 0;
       const tNow = now * 0.001;
-      const cruiseBob = g && g.status === 'playing' && py <= 0.05 ? Math.sin(tNow * 14) * 0.035 : 0;
+      const cruiseBob = g && g.status === 'playing' && py <= 0.05 ? Math.sin(tNow * 14) * 0.025 : 0;
+
+      if (skaterModel.mixer && g && g.status === 'playing') {
+        skaterModel.mixer.update(dt * (g.speed / 22));
+      }
+      if (skaterModel.wheels && g && g.status === 'playing') {
+        for (const w of skaterModel.wheels) {
+          w.rotation.x -= g.speed * dt * 3.8;
+        }
+      }
 
       skaterModel.root.position.set(px, py + cruiseBob, Z_PLAYER);
       skaterModel.shadow.position.set(px, 0.02, Z_PLAYER);
@@ -730,9 +794,10 @@ export default function AsphaltOllie({
       const targetPitch = py > 0.1 ? Math.min(0.45, (g?.playerVy || 0) * 0.035) : 0;
       skaterModel.skater.rotation.x += (targetPitch - skaterModel.skater.rotation.x) * 0.2;
 
-      // Subtle arm balance
-      skaterModel.leftArm.rotation.z = 0.42 + (py > 0.1 ? 0.55 : -steer * 0.2);
-      skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -steer * 0.2);
+      if (skaterModel.leftArm && skaterModel.rightArm) {
+        skaterModel.leftArm.rotation.z = 0.42 + (py > 0.1 ? 0.55 : -steer * 0.2);
+        skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -steer * 0.2);
+      }
 
       // Smooth camera follow
       camera.position.x += (px * 0.42 - camera.position.x) * 0.12;
@@ -746,7 +811,9 @@ export default function AsphaltOllie({
 
     rafId = requestAnimationFrame(loop);
     return () => {
+      disposed = true;
       cancelAnimationFrame(rafId);
+      envRT.dispose();
       for (const pbr of [asphaltPbr, sandPbr, grassPbr, palmBarkPbr, palmFrondPbr]) {
         pbr.map.dispose();
         pbr.normalMap.dispose();

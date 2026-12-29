@@ -1,8 +1,96 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import skaterGlbUrl from './assets/models/skater.glb?url';
+import palmGlbUrl from './assets/models/palm_tree.glb?url';
 
 export const LANE_WIDTH = 2.6;
 export const LANES_X = [-LANE_WIDTH, 0, LANE_WIDTH];
 export const ROAD_HALF_W = 4.3;
+
+let cachedContactTex = null;
+export function createContactShadow(width = 1.6, depth = 2.2) {
+  if (!cachedContactTex) {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
+    g.addColorStop(0.0, 'rgba(8, 12, 20, 0.72)');
+    g.addColorStop(0.5, 'rgba(8, 12, 20, 0.36)');
+    g.addColorStop(1.0, 'rgba(8, 12, 20, 0.0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 128, 128);
+    cachedContactTex = new THREE.CanvasTexture(c);
+  }
+  const mat = new THREE.MeshBasicMaterial({
+    map: cachedContactTex,
+    transparent: true,
+    depthWrite: false
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, depth), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.y = 0.018;
+  return mesh;
+}
+
+export async function loadGameModels(pbrMats = null) {
+  const loader = new GLTFExporterSafeLoader();
+  const [skaterGltf, palmGltf] = await Promise.all([
+    loader.loadAsync(skaterGlbUrl),
+    loader.loadAsync(palmGlbUrl)
+  ]);
+
+  const skaterRoot = skaterGltf.scene;
+  const skateWheels = [];
+  let skaterRig = skaterRoot;
+  skaterRoot.traverse((obj) => {
+    if (obj.isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+    }
+    if (obj.name === 'SkaterRig') skaterRig = obj;
+    if (obj.name && obj.name.startsWith('SkateWheel_')) {
+      skateWheels.push(obj);
+    }
+  });
+
+  const mixer = new THREE.AnimationMixer(skaterRoot);
+  const cruiseClip = THREE.AnimationClip.findByName(skaterGltf.animations, 'cruise');
+  const ollieClip = THREE.AnimationClip.findByName(skaterGltf.animations, 'ollie');
+  const cruiseAction = cruiseClip ? mixer.clipAction(cruiseClip) : null;
+  const ollieAction = ollieClip ? mixer.clipAction(ollieClip) : null;
+  if (cruiseAction) cruiseAction.play();
+  if (ollieAction) {
+    ollieAction.setLoop(THREE.LoopOnce, 1);
+    ollieAction.clampWhenFinished = false;
+  }
+
+  const palmTemplate = palmGltf.scene;
+  palmTemplate.traverse((obj) => {
+    if (obj.isMesh) {
+      obj.castShadow = true;
+      obj.receiveShadow = true;
+      if (pbrMats?.palmBarkMat && obj.geometry?.type === 'CylinderGeometry') {
+        obj.material = pbrMats.palmBarkMat;
+      }
+    }
+  });
+
+  return {
+    skaterModel: {
+      root: skaterRoot,
+      skater: skaterRig,
+      wheels: skateWheels,
+      mixer,
+      cruiseAction,
+      ollieAction,
+      shadow: createContactShadow(1.35, 2.25)
+    },
+    palmTemplate
+  };
+}
+
+class GLTFExporterSafeLoader extends GLTFLoader {}
 
 export function createSkaterModel() {
   const root = new THREE.Group();
@@ -272,68 +360,236 @@ export function createRoadworkMesh() {
 export function createCarMesh(variant = 'silver') {
   const g = new THREE.Group();
   const bodyColor = variant === 'red' ? 0xdc2626 : 0xcbd5e1;
-  const trimColor = variant === 'red' ? 0x991b1b : 0x64748b;
+  const trimColor = variant === 'red' ? 0x7f1d1d : 0x475569;
 
-  const bodyMat = new THREE.MeshLambertMaterial({ color: bodyColor });
-  const trimMat = new THREE.MeshLambertMaterial({ color: trimColor });
-  const glassMat = new THREE.MeshLambertMaterial({ color: 0x1e293b });
-  const tireMat = new THREE.MeshLambertMaterial({ color: 0x0f172a });
-  const lightMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  const bodyMat = new THREE.MeshPhysicalMaterial({
+    color: bodyColor,
+    roughness: 0.24,
+    metalness: 0.35,
+    clearcoat: 0.9,
+    clearcoatRoughness: 0.14
+  });
+  const trimMat = new THREE.MeshStandardMaterial({
+    color: trimColor,
+    roughness: 0.55,
+    metalness: 0.4
+  });
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0b1524,
+    roughness: 0.05,
+    metalness: 0.85,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.05,
+    envMapIntensity: 1.6
+  });
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.85 });
+  const lightMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
 
-  // Lower chassis
-  const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.62, 3.8), bodyMat);
-  chassis.position.y = 0.52;
-  chassis.castShadow = true;
-  chassis.receiveShadow = true;
-  g.add(chassis);
+  // Sculpted car body profile extruded across width
+  const profile = new THREE.Shape();
+  profile.moveTo(-1.92, 0.28);
+  profile.lineTo(1.92, 0.28);
+  profile.lineTo(1.88, 0.72);
+  profile.lineTo(0.95, 0.82);
+  profile.lineTo(0.45, 1.32);
+  profile.lineTo(-0.72, 1.32);
+  profile.lineTo(-1.38, 0.84);
+  profile.lineTo(-1.88, 0.78);
+  profile.closePath();
 
-  // Bumper front (+Z facing player)
-  const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.22, 0.22), trimMat);
-  bumper.position.set(0, 0.34, 1.88);
-  g.add(bumper);
+  const bodyGeo = new THREE.ExtrudeGeometry(profile, {
+    depth: 1.84,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.06,
+    bevelSegments: 2
+  });
+  bodyGeo.rotateY(Math.PI / 2);
+  bodyGeo.translate(-0.92, 0, 0);
 
-  // Cabin
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.62, 0.54, 1.9), bodyMat);
-  cabin.position.set(0, 1.08, -0.15);
-  cabin.castShadow = true;
-  g.add(cabin);
+  const body = new THREE.Mesh(bodyGeo, bodyMat);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
 
-  // Windshield (+Z)
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.42, 0.14), glassMat);
-  windshield.position.set(0, 1.06, 0.8);
-  windshield.rotation.x = -0.25;
+  // Reflective windshield (+Z), rear window (-Z), and side windows
+  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.44, 0.06), glassMat);
+  windshield.position.set(0, 1.07, 0.74);
+  windshield.rotation.x = -0.68;
   g.add(windshield);
 
-  // Grille & Headlights (+Z)
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.2, 0.08), tireMat);
-  grille.position.set(0, 0.54, 1.91);
+  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.42, 0.06), glassMat);
+  rearGlass.position.set(0, 1.08, -1.06);
+  rearGlass.rotation.x = 0.72;
+  g.add(rearGlass);
+
+  const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.36, 1.24), glassMat);
+  sideGlass.position.set(0, 1.06, -0.16);
+  g.add(sideGlass);
+
+  // Front bumper, grille & headlights (+Z)
+  const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.22, 0.2), trimMat);
+  bumper.position.set(0, 0.35, 1.9);
+  g.add(bumper);
+
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.2, 0.08), tireMat);
+  grille.position.set(0, 0.56, 1.94);
   g.add(grille);
 
   for (const hx of [-0.66, 0.66]) {
-    const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.2, 0.1), lightMat);
-    headlight.position.set(hx, 0.56, 1.91);
+    const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 0.1), lightMat);
+    headlight.position.set(hx, 0.56, 1.94);
     g.add(headlight);
   }
 
-  // Side mirrors
   for (const mx of [-1.04, 1.04]) {
-    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.16), trimMat);
-    mirror.position.set(mx, 0.86, 0.55);
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.16), bodyMat);
+    mirror.position.set(mx, 0.86, 0.52);
     g.add(mirror);
   }
 
-  // 4 Wheels
+  // 4 Spinning Wheels with alloy rims
+  const wheels = [];
   for (const wx of [-0.94, 0.94]) {
     for (const wz of [-1.18, 1.18]) {
-      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12), tireMat);
-      wheel.rotation.z = Math.PI / 2;
-      wheel.position.set(wx, 0.32, wz);
-      wheel.castShadow = true;
-      g.add(wheel);
+      const wheelGroup = new THREE.Group();
+      wheelGroup.position.set(wx, 0.32, wz);
+
+      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 14), tireMat);
+      tire.rotation.z = Math.PI / 2;
+      tire.castShadow = true;
+
+      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.24, 10), rimMat);
+      rim.rotation.z = Math.PI / 2;
+
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.28, 0.05), trimMat);
+      wheelGroup.add(tire, rim, spoke);
+      g.add(wheelGroup);
+      wheels.push(wheelGroup);
     }
   }
+  g.userData.wheels = wheels;
+
+  // Contact shadow
+  const shadow = createContactShadow(2.3, 4.3);
+  g.add(shadow);
 
   return g;
+}
+
+export function createStreetlightMesh(side = 1) {
+  const g = new THREE.Group();
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.35, metalness: 0.78 });
+  const lampMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 0.45, 8), poleMat);
+  base.position.y = 0.225;
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.13, 6.4, 8), poleMat);
+  mast.position.y = 3.2;
+  mast.castShadow = true;
+
+  const arm = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.1, 0.1), poleMat);
+  arm.position.set(-side * 0.7, 6.35, 0);
+  arm.rotation.z = side * 0.12;
+  arm.castShadow = true;
+
+  const housing = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.14, 0.28), poleMat);
+  housing.position.set(-side * 1.35, 6.42, 0);
+
+  const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.2), lampMat);
+  bulb.position.set(-side * 1.35, 6.34, 0);
+
+  g.add(base, mast, arm, housing, bulb);
+  return g;
+}
+
+let cachedSignTextures = null;
+function getSignTextures() {
+  if (cachedSignTextures) return cachedSignTextures;
+  const makeSign = (bg, border, text, sub = '') => {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 128;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, 128, 128);
+    ctx.strokeStyle = border;
+    ctx.lineWidth = 14;
+    ctx.strokeRect(10, 10, 108, 108);
+    ctx.fillStyle = '#0F172A';
+    ctx.font = 'bold 54px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(text, 64, sub ? 54 : 66);
+    if (sub) {
+      ctx.font = 'bold 20px sans-serif';
+      ctx.fillText(sub, 64, 96);
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    return tex;
+  };
+  cachedSignTextures = {
+    speed: makeSign('#FFFFFF', '#EF4444', '60', 'KM/H'),
+    caution: makeSign('#FACC15', '#0F172A', '!', 'PLAYA')
+  };
+  return cachedSignTextures;
+}
+
+export function createRoadSignMesh(type = 'speed') {
+  const g = new THREE.Group();
+  const poleMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.35, metalness: 0.75 });
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 2.8, 8), poleMat);
+  pole.position.y = 1.4;
+  pole.castShadow = true;
+
+  const textures = getSignTextures();
+  const faceMat = new THREE.MeshStandardMaterial({
+    map: type === 'caution' ? textures.caution : textures.speed,
+    roughness: 0.4,
+    metalness: 0.1
+  });
+  const plate = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.85, 0.05), [
+    poleMat,
+    poleMat,
+    poleMat,
+    poleMat,
+    faceMat,
+    poleMat
+  ]);
+  plate.position.set(0, 2.55, 0.04);
+  plate.castShadow = true;
+  g.add(pole, plate);
+  return g;
+}
+
+export function createCurbSegmentMesh(isRed, length = 3.0) {
+  const shape = new THREE.Shape();
+  shape.moveTo(-0.22, 0);
+  shape.lineTo(0.22, 0);
+  shape.lineTo(0.18, 0.18);
+  shape.lineTo(-0.14, 0.18);
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: length - 0.08,
+    bevelEnabled: true,
+    bevelThickness: 0.025,
+    bevelSize: 0.02,
+    bevelSegments: 1
+  });
+  geo.translate(0, 0, -(length - 0.08) / 2);
+
+  const mat = new THREE.MeshStandardMaterial({
+    color: isRed ? 0xef4444 : 0xf1f5f9,
+    roughness: 0.78,
+    metalness: 0.04
+  });
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.castShadow = true;
+  mesh.receiveShadow = true;
+  return mesh;
 }
 
 export function createPuddleMesh() {
