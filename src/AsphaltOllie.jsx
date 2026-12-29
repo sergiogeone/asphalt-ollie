@@ -383,7 +383,7 @@ export default function AsphaltOllie({
     composer.setPixelRatio(mobileDpr);
     composer.setSize(W, H);
     composer.addPass(new RenderPass(scene, camera));
-    const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.13, 0.35, 0.92);
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.06, 0.25, 0.98);
     composer.addPass(bloomPass);
     const vignettePass = new ShaderPass(RadialBlurVignetteShader);
     composer.addPass(vignettePass);
@@ -562,11 +562,25 @@ export default function AsphaltOllie({
     }
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+    const dustCanvas = document.createElement('canvas');
+    dustCanvas.width = 64;
+    dustCanvas.height = 64;
+    const dCtx = dustCanvas.getContext('2d');
+    const dGrad = dCtx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    dGrad.addColorStop(0.0, 'rgba(255, 250, 230, 1.0)');
+    dGrad.addColorStop(0.45, 'rgba(254, 243, 199, 0.45)');
+    dGrad.addColorStop(1.0, 'rgba(254, 243, 199, 0.0)');
+    dCtx.fillStyle = dGrad;
+    dCtx.fillRect(0, 0, 64, 64);
+    const dustTex = new THREE.CanvasTexture(dustCanvas);
+
     const dustMat = new THREE.PointsMaterial({
       color: 0xfef3c7,
-      size: 0.11,
+      map: dustTex,
+      size: 0.14,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.45,
+      blending: THREE.AdditiveBlending,
       depthWrite: false
     });
     const ambientDust = new THREE.Points(dustGeo, dustMat);
@@ -1522,6 +1536,7 @@ export default function AsphaltOllie({
       envRT.dispose();
       wornLineTex.dispose();
       dustGeo.dispose();
+      dustTex.dispose();
       dustMat.dispose();
       leafGeo.dispose();
       leafMat.dispose();

@@ -461,7 +461,7 @@ export function createCarMesh(variant = 'silver') {
   });
   const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
   const rimMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.85 });
-  const lightMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+  const lightMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
 
   // Sculpted car body profile extruded across width
   const profile = new THREE.Shape();
@@ -514,10 +514,38 @@ export function createCarMesh(variant = 'silver') {
   grille.position.set(0, 0.56, 1.94);
   g.add(grille);
 
+  if (!createCarMesh._glowTex) {
+    const gc = document.createElement('canvas');
+    gc.width = 128;
+    gc.height = 128;
+    const gctx = gc.getContext('2d');
+    const rg = gctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+    rg.addColorStop(0.0, 'rgba(255, 248, 220, 1.0)');
+    rg.addColorStop(0.28, 'rgba(254, 232, 160, 0.45)');
+    rg.addColorStop(0.65, 'rgba(253, 210, 110, 0.12)');
+    rg.addColorStop(1.0, 'rgba(253, 210, 110, 0.0)');
+    gctx.fillStyle = rg;
+    gctx.fillRect(0, 0, 128, 128);
+    createCarMesh._glowTex = new THREE.CanvasTexture(gc);
+  }
+  const glowMat = new THREE.SpriteMaterial({
+    map: createCarMesh._glowTex,
+    color: 0xfde68a,
+    transparent: true,
+    opacity: 0.32,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+
   for (const hx of [-0.66, 0.66]) {
-    const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.18, 0.1), lightMat);
+    const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.08), lightMat);
     headlight.position.set(hx, 0.56, 1.94);
     g.add(headlight);
+
+    const glow = new THREE.Sprite(glowMat);
+    glow.scale.set(0.55, 0.55, 1);
+    glow.position.set(hx, 0.56, 2.02);
+    g.add(glow);
   }
 
   for (const mx of [-1.04, 1.04]) {
