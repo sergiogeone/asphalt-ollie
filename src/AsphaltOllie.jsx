@@ -210,6 +210,7 @@ export default function AsphaltOllie({
       distance: 0,
       bonusPoints: 0,
       score: 0,
+      lane: 1,
       playerX: 0,
       targetX: 0,
       playerVx: 0,
@@ -240,6 +241,17 @@ export default function AsphaltOllie({
     setHud({ distance: 0, score: 0, slowed: false });
     setPopups([]);
     setUiState('playing');
+  }, []);
+
+  const shiftLane = useCallback((dir) => {
+    const g = gameRef.current;
+    if (!g || g.status !== 'playing' || modalOpenRef.current) return;
+    const nextLane = Math.max(0, Math.min(2, g.lane + dir));
+    if (nextLane !== g.lane) {
+      g.lane = nextLane;
+      g.targetX = LANES_X[nextLane];
+      g.steerDir = dir;
+    }
   }, []);
 
   const triggerManualOllie = useCallback(() => {
@@ -296,9 +308,11 @@ export default function AsphaltOllie({
         resetAndStart();
       } else if (isLeftKey(e)) {
         e.preventDefault();
+        if (!e.repeat) shiftLane(-1);
         keysRef.current.left = true;
       } else if (isRightKey(e)) {
         e.preventDefault();
+        if (!e.repeat) shiftLane(1);
         keysRef.current.right = true;
       } else if (isJumpKey(e)) {
         e.preventDefault();
@@ -319,7 +333,7 @@ export default function AsphaltOllie({
       window.removeEventListener('keydown', onKeyDown, true);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [resetAndStart, triggerManualOllie, togglePause]);
+  }, [resetAndStart, shiftLane, triggerManualOllie, togglePause]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -871,13 +885,7 @@ export default function AsphaltOllie({
         }
 
         // Steering along a smooth curved trajectory (critically damped spring toward targetX)
-        let steer = 0;
-        if (keysRef.current.left) steer -= 1;
-        if (keysRef.current.right) steer += 1;
-        if (steer !== 0) {
-          g.targetX = Math.max(-3.6, Math.min(3.6, g.targetX + steer * 8.6 * dt));
-          g.steerDir = steer;
-        } else if (!dragRef.current.active) {
+        if (!keysRef.current.left && !keysRef.current.right && !dragRef.current.active) {
           g.steerDir = 0;
         }
         const latAccel = (g.targetX - g.playerX) * 115 - g.playerVx * 19.5;
@@ -1482,11 +1490,11 @@ export default function AsphaltOllie({
       vignettePass.uniforms.uSpeedFactor.value +=
         (speedNorm - vignettePass.uniforms.uSpeedFactor.value) * 0.1;
 
-      camera.position.x += (px * 0.68 + swayX - camera.position.x) * 0.14;
+      camera.position.x += (px * 0.88 + swayX - camera.position.x) * 0.16;
       camera.position.y += (2.55 + py * 0.48 + swayY - camera.position.y) * 0.14;
       camera.position.x += shakeX;
       camera.position.y += shakeY;
-      camera.lookAt(px * 0.34 + shakeX * 0.4, 0.78 + py * 0.32 + shakeY * 0.4, -9.5);
+      camera.lookAt(px * 0.72 + shakeX * 0.4, 0.78 + py * 0.32 + shakeY * 0.4, -9.5);
       camera.rotation.z += swayRoll;
 
       uOceanTime.value = tNow;
@@ -1594,7 +1602,9 @@ export default function AsphaltOllie({
       triggerManualOllie();
     }
     const deltaWorld = (dx / rect.width) * 9.8;
-    gameRef.current.targetX = Math.max(-3.6, Math.min(3.6, gameRef.current.targetX + deltaWorld));
+    const nextX = Math.max(-3.6, Math.min(3.6, gameRef.current.targetX + deltaWorld));
+    gameRef.current.targetX = nextX;
+    gameRef.current.lane = nextX < -1.3 ? 0 : nextX > 1.3 ? 2 : 1;
     gameRef.current.steerDir = dx < -1 ? -1 : dx > 1 ? 1 : 0;
   };
 
@@ -1604,8 +1614,20 @@ export default function AsphaltOllie({
   };
 
   return (
-    <div className="relative w-full max-w-sm mx-auto select-none space-y-3">
-      <div className="relative rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-[#0F172A] shadow-2xl">
+    <div
+      className={
+        isFullscreen
+          ? 'relative w-full h-full flex items-center justify-center select-none'
+          : 'relative w-full max-w-sm mx-auto select-none space-y-3'
+      }
+    >
+      <div
+        className={
+          isFullscreen
+            ? 'relative h-[min(94dvh,calc(94vw*16/9))] aspect-[9/16] max-w-full rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-[#0F172A] shadow-2xl'
+            : 'relative rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-[#0F172A] shadow-2xl'
+        }
+      >
         <canvas
           ref={canvasRef}
           width={W}
@@ -1616,7 +1638,7 @@ export default function AsphaltOllie({
           onPointerCancel={handlePointerUp}
           onPointerLeave={handlePointerUp}
           style={{ touchAction: 'none' }}
-          className="w-full h-auto block cursor-ew-resize"
+          className={isFullscreen ? 'w-full h-full block cursor-ew-resize' : 'w-full h-auto block cursor-ew-resize'}
         />
 
         {/* In-game HUD */}
