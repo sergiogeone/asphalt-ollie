@@ -355,41 +355,56 @@ export function createPuddleMesh() {
   return g;
 }
 
-export function createPalmTreeMesh(side = 1) {
+function createArchedFrondGeo() {
+  const geo = new THREE.PlaneGeometry(1.65, 2.45, 1, 5);
+  const pos = geo.attributes.position;
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i); // -1.225 (base) to +1.225 (tip)
+    const t = (y + 1.225) / 2.45; // 0 at base, 1 at tip
+    pos.setY(i, t * 2.35);
+    pos.setZ(i, -t * t * 0.72); // graceful downward arch
+  }
+  geo.computeVertexNormals();
+  return geo;
+}
+
+const ARCHED_FROND_GEO = createArchedFrondGeo();
+
+export function createPalmTreeMesh(side = 1, pbrMats = null) {
   const g = new THREE.Group();
-  const trunkMat = new THREE.MeshLambertMaterial({ color: 0x78350f });
-  const leafMat = new THREE.MeshLambertMaterial({ color: 0x16a34a });
-  const darkLeafMat = new THREE.MeshLambertMaterial({ color: 0x15803d });
+  const trunkMat =
+    pbrMats?.palmBarkMat || new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.9 });
+  const frondMat =
+    pbrMats?.palmFrondMat ||
+    new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.65, side: THREE.DoubleSide });
 
   // Curved trunk segments
   for (let i = 0; i < 6; i++) {
     const seg = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.24 - i * 0.02, 0.28 - i * 0.02, 0.95, 7),
+      new THREE.CylinderGeometry(0.24 - i * 0.02, 0.28 - i * 0.02, 0.95, 8),
       trunkMat
     );
     seg.position.set(side * i * 0.11, 0.45 + i * 0.86, 0);
     seg.rotation.z = -side * 0.08 * i;
     seg.castShadow = true;
+    seg.receiveShadow = true;
     g.add(seg);
   }
 
   const topX = side * 0.55;
-  const topY = 5.3;
-  for (let a = 0; a < 7; a++) {
-    const ang = (a / 7) * Math.PI * 2;
-    const frond = new THREE.Mesh(
-      new THREE.ConeGeometry(0.48, 2.2, 5),
-      a % 2 === 0 ? leafMat : darkLeafMat
-    );
-    frond.position.set(
-      topX + Math.cos(ang) * 0.9,
-      topY - 0.15,
-      Math.sin(ang) * 0.9
-    );
-    frond.rotation.z = -Math.cos(ang) * 1.15;
-    frond.rotation.x = Math.sin(ang) * 1.15;
+  const topY = 5.25;
+  const frondCount = 8;
+  for (let a = 0; a < frondCount; a++) {
+    const ang = (a / frondCount) * Math.PI * 2 + (side > 0 ? 0.2 : -0.2);
+    const frondHolder = new THREE.Group();
+    frondHolder.position.set(topX, topY, 0);
+    frondHolder.rotation.y = ang;
+
+    const frond = new THREE.Mesh(ARCHED_FROND_GEO, frondMat);
+    frond.rotation.x = 1.05 + (a % 2) * 0.18;
     frond.castShadow = true;
-    g.add(frond);
+    frondHolder.add(frond);
+    g.add(frondHolder);
   }
 
   return g;
@@ -397,7 +412,7 @@ export function createPalmTreeMesh(side = 1) {
 
 export function createUtilityPoleMesh() {
   const g = new THREE.Group();
-  const woodMat = new THREE.MeshLambertMaterial({ color: 0x713f12 });
+  const woodMat = new THREE.MeshStandardMaterial({ color: 0x713f12, roughness: 0.9, metalness: 0.05 });
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 6.2, 7), woodMat);
   pole.position.y = 3.1;
   pole.castShadow = true;
@@ -409,14 +424,17 @@ export function createUtilityPoleMesh() {
 
 export function createBushMesh() {
   const g = new THREE.Group();
-  const mat1 = new THREE.MeshLambertMaterial({ color: 0x16a34a });
-  const mat2 = new THREE.MeshLambertMaterial({ color: 0x22c55e });
+  const mat1 = new THREE.MeshStandardMaterial({ color: 0x16a34a, roughness: 0.85 });
+  const mat2 = new THREE.MeshStandardMaterial({ color: 0x22c55e, roughness: 0.82 });
   const b1 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.65, 0), mat1);
   b1.position.set(0, 0.45, 0);
+  b1.castShadow = true;
   const b2 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.48, 0), mat2);
   b2.position.set(-0.45, 0.35, 0.15);
+  b2.castShadow = true;
   const b3 = new THREE.Mesh(new THREE.DodecahedronGeometry(0.5, 0), mat1);
   b3.position.set(0.45, 0.36, -0.1);
+  b3.castShadow = true;
   g.add(b1, b2, b3);
   return g;
 }

@@ -20,6 +20,14 @@ import {
   createSkaterModel,
   createUtilityPoleMesh
 } from './scene3d';
+import {
+  applyAntiTilingVariation,
+  createAsphaltPBR,
+  createGrassPBR,
+  createPalmBarkPBR,
+  createPalmFrondPBR,
+  createSandPBR
+} from './pbrTextures';
 
 const W = 432;
 const H = 768;
@@ -291,20 +299,79 @@ export default function AsphaltOllie({
     composer.addPass(vignettePass);
     composer.addPass(new OutputPass());
 
-    // Static Ground Planes (Asphalt, Beach, Ocean, Grass)
-    const roadPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(ROAD_HALF_W * 2, 140),
-      new THREE.MeshLambertMaterial({ color: 0x334155 })
+    // PBR Textures & Materials (with tiling + anti-tiling world-space variation)
+    const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy() || 1);
+    const asphaltPbr = createAsphaltPBR(maxAniso, [3, 42]);
+    const sandPbr = createSandPBR(maxAniso, [2, 42]);
+    const grassPbr = createGrassPBR(maxAniso, [22, 42]);
+    const palmBarkPbr = createPalmBarkPBR(Math.min(4, maxAniso));
+    const palmFrondPbr = createPalmFrondPBR(Math.min(4, maxAniso));
+
+    const asphaltMat = applyAntiTilingVariation(
+      new THREE.MeshStandardMaterial({
+        map: asphaltPbr.map,
+        normalMap: asphaltPbr.normalMap,
+        normalScale: new THREE.Vector2(0.85, 0.85),
+        roughnessMap: asphaltPbr.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.04
+      }),
+      { scale: 0.16, colorStrength: 0.16, roughStrength: 0.14 }
     );
+
+    const sandMat = applyAntiTilingVariation(
+      new THREE.MeshStandardMaterial({
+        map: sandPbr.map,
+        normalMap: sandPbr.normalMap,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        roughnessMap: sandPbr.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0
+      }),
+      { scale: 0.13, colorStrength: 0.14, roughStrength: 0.1 }
+    );
+
+    const grassMat = applyAntiTilingVariation(
+      new THREE.MeshStandardMaterial({
+        map: grassPbr.map,
+        normalMap: grassPbr.normalMap,
+        normalScale: new THREE.Vector2(0.9, 0.9),
+        roughnessMap: grassPbr.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0
+      }),
+      { scale: 0.11, colorStrength: 0.22, roughStrength: 0.14 }
+    );
+
+    const palmPbrMats = {
+      palmBarkMat: new THREE.MeshStandardMaterial({
+        map: palmBarkPbr.map,
+        normalMap: palmBarkPbr.normalMap,
+        normalScale: new THREE.Vector2(1.0, 1.0),
+        roughnessMap: palmBarkPbr.roughnessMap,
+        roughness: 1.0,
+        metalness: 0.0
+      }),
+      palmFrondMat: new THREE.MeshStandardMaterial({
+        map: palmFrondPbr.map,
+        normalMap: palmFrondPbr.normalMap,
+        normalScale: new THREE.Vector2(0.7, 0.7),
+        roughnessMap: palmFrondPbr.roughnessMap,
+        roughness: 0.9,
+        metalness: 0.0,
+        alphaTest: 0.35,
+        side: THREE.DoubleSide
+      })
+    };
+
+    // Static Ground Planes (Asphalt, Beach, Ocean, Grass)
+    const roadPlane = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF_W * 2, 140), asphaltMat);
     roadPlane.rotation.x = -Math.PI / 2;
     roadPlane.position.set(0, 0, -52);
     roadPlane.receiveShadow = true;
     scene.add(roadPlane);
 
-    const beachPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(6.5, 140),
-      new THREE.MeshLambertMaterial({ color: 0xfde68a })
-    );
+    const beachPlane = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 140), sandMat);
     beachPlane.rotation.x = -Math.PI / 2;
     beachPlane.position.set(-ROAD_HALF_W - 3.25, -0.02, -52);
     beachPlane.receiveShadow = true;
@@ -312,23 +379,20 @@ export default function AsphaltOllie({
 
     const oceanPlane = new THREE.Mesh(
       new THREE.PlaneGeometry(90, 140),
-      new THREE.MeshLambertMaterial({ color: 0x0284c7 })
+      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.18, metalness: 0.22 })
     );
     oceanPlane.rotation.x = -Math.PI / 2;
     oceanPlane.position.set(-ROAD_HALF_W - 6.5 - 45, -0.05, -52);
     scene.add(oceanPlane);
 
-    const grassPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(90, 140),
-      new THREE.MeshLambertMaterial({ color: 0x22c55e })
-    );
+    const grassPlane = new THREE.Mesh(new THREE.PlaneGeometry(90, 140), grassMat);
     grassPlane.rotation.x = -Math.PI / 2;
     grassPlane.position.set(ROAD_HALF_W + 45, -0.02, -52);
     grassPlane.receiveShadow = true;
     scene.add(grassPlane);
 
     // Guardrails (Left & Right)
-    const railMat = new THREE.MeshLambertMaterial({ color: 0xcbd5e1 });
+    const railMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.6 });
     for (const rx of [-ROAD_HALF_W - 0.55, ROAD_HALF_W + 0.55]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 130), railMat);
       rail.position.set(rx, 0.55, -50);
@@ -340,8 +404,8 @@ export default function AsphaltOllie({
     const dashGeo = new THREE.PlaneGeometry(0.16, 2.4);
     const dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
     const curbGeo = new THREE.BoxGeometry(0.35, 0.12, 3.0);
-    const curbRedMat = new THREE.MeshLambertMaterial({ color: 0xef4444 });
-    const curbWhiteMat = new THREE.MeshLambertMaterial({ color: 0xf8fafc });
+    const curbRedMat = new THREE.MeshStandardMaterial({ color: 0xef4444, roughness: 0.78 });
+    const curbWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.78 });
 
     const roadSegments = [];
     const SEGMENT_COUNT = 22;
@@ -378,7 +442,7 @@ export default function AsphaltOllie({
       const group = new THREE.Group();
       group.position.z = z;
 
-      const rightPalm = createPalmTreeMesh(1);
+      const rightPalm = createPalmTreeMesh(1, palmPbrMats);
       rightPalm.position.set(ROAD_HALF_W + 2.4, 0, 0);
       group.add(rightPalm);
 
@@ -391,7 +455,7 @@ export default function AsphaltOllie({
         pole.position.set(ROAD_HALF_W + 3.8, 0, -1.5);
         group.add(pole);
       } else {
-        const leftPalm = createPalmTreeMesh(-1);
+        const leftPalm = createPalmTreeMesh(-1, palmPbrMats);
         leftPalm.position.set(-ROAD_HALF_W - 2.3, 0, 0);
         group.add(leftPalm);
       }
@@ -476,8 +540,14 @@ export default function AsphaltOllie({
           }
         }
 
-        // Scroll road segments & scenery
+        // Scroll road segments, PBR ground textures & scenery
         const scrollDz = g.speed * dt;
+        const uvStep = (scrollDz * 42) / 140;
+        for (const pbr of [asphaltPbr, sandPbr, grassPbr]) {
+          pbr.map.offset.y = (pbr.map.offset.y + uvStep) % 1;
+          pbr.normalMap.offset.y = pbr.map.offset.y;
+          pbr.roughnessMap.offset.y = pbr.map.offset.y;
+        }
         for (const seg of roadSegments) {
           seg.position.z += scrollDz;
           if (seg.position.z > 12) {
@@ -677,6 +747,16 @@ export default function AsphaltOllie({
     rafId = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(rafId);
+      for (const pbr of [asphaltPbr, sandPbr, grassPbr, palmBarkPbr, palmFrondPbr]) {
+        pbr.map.dispose();
+        pbr.normalMap.dispose();
+        pbr.roughnessMap.dispose();
+      }
+      asphaltMat.dispose();
+      sandMat.dispose();
+      grassMat.dispose();
+      palmPbrMats.palmBarkMat.dispose();
+      palmPbrMats.palmFrondMat.dispose();
       composer.dispose();
       renderer.dispose();
     };
