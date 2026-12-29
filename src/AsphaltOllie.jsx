@@ -222,6 +222,12 @@ export default function AsphaltOllie({
       ollieTimer: 0,
       landingTimer: 0,
       wasAirborne: false,
+      crashTimer: 0,
+      crashBodyPos: { x: 0, y: 0, z: 0 },
+      crashBodyVel: { x: 0, y: 0, z: 0 },
+      crashBoardPos: { x: 0, y: 0, z: 0 },
+      crashBoardVel: { x: 0, y: 0, z: 0 },
+      crashSide: 1,
       playerY: 0,
       playerVy: 0,
       baseSpeed: 22,
@@ -234,6 +240,18 @@ export default function AsphaltOllie({
     setHud({ distance: 0, score: 0, slowed: false });
     setPopups([]);
     setUiState('playing');
+  }, []);
+
+  const triggerManualOllie = useCallback(() => {
+    const g = gameRef.current;
+    if (!g || g.status !== 'playing' || modalOpenRef.current) return;
+    if (g.playerY <= 0.04 && g.playerVy <= 0.1) {
+      g.playerVy = 8.4; // ~1.26m peak: clears puddles & low barriers, not tall cars
+      g.ollieTimer = 0.001;
+      g.wasAirborne = true;
+      g.pushPhase = 0;
+      sfx.ramp(mutedRef.current);
+    }
   }, []);
 
   useEffect(() => {
@@ -253,9 +271,13 @@ export default function AsphaltOllie({
       } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
         e.preventDefault();
         keysRef.current.right = true;
-      } else if (e.code === 'Space' && (!gameRef.current || gameRef.current.status === 'idle')) {
+      } else if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
         e.preventDefault();
-        resetAndStart();
+        if (!gameRef.current || gameRef.current.status === 'idle') {
+          resetAndStart();
+        } else {
+          triggerManualOllie();
+        }
       }
     };
     const onKeyUp = (e) => {
@@ -1004,7 +1026,7 @@ export default function AsphaltOllie({
                 });
               }
             } else if (obj.type === 'car' || obj.type === 'roadwork') {
-              const clearY = obj.type === 'car' ? 1.55 : 1.15;
+              const clearY = obj.type === 'car' ? 1.55 : 1.05;
               if (g.playerY >= clearY) {
                 if (!obj.dodged) {
                   obj.dodged = true;
@@ -1014,14 +1036,16 @@ export default function AsphaltOllie({
                   pushPopup(obj.type === 'roadwork' ? '¡OBRA SALTADA +100!' : '+100 AIRE!', '#4ADE80');
                 }
               } else {
-                g.status = 'gameover';
-                g.shake = 0.28;
+                const side = g.playerX >= obj.x ? 1 : -1;
+                g.status = 'crashing';
+                g.crashTimer = 0.8;
+                g.crashSide = side;
+                g.crashBodyPos = { x: 0, y: g.playerY, z: 0 };
+                g.crashBodyVel = { x: side * (2.6 + Math.random() * 1.2), y: 5.2, z: -5.8 };
+                g.crashBoardPos = { x: 0, y: g.playerY, z: 0 };
+                g.crashBoardVel = { x: -side * (3.0 + Math.random() * 1.4), y: 2.2, z: -11.5 };
+                g.shake = 0.32;
                 sfx.crash(mutedRef.current);
-                setHud({ distance: Math.floor(g.distance), score: g.score, slowed: false });
-                setUiState('gameover');
-                if (onGameOverRef.current) {
-                  onGameOverRef.current(g.score);
-                }
                 break;
               }
             }
@@ -1039,6 +1063,40 @@ export default function AsphaltOllie({
           if (pt.life <= 0 || pt.mesh.position.y < 0) {
             particlesGroup.remove(pt.mesh);
             g.particles.splice(i, 1);
+          }
+        }
+      } else if (g && g.status === 'crashing') {
+        g.crashTimer = Math.max(0, g.crashTimer - dt);
+        g.speed *= Math.pow(0.06, dt);
+
+        // Thrown character physics
+        g.crashBodyPos.x += g.crashBodyVel.x * dt;
+        g.crashBodyPos.y += g.crashBodyVel.y * dt;
+        g.crashBodyPos.z += g.crashBodyVel.z * dt;
+        g.crashBodyVel.y -= 18.0 * dt;
+        if (g.crashBodyPos.y < 0.14) {
+          g.crashBodyPos.y = 0.14;
+          g.crashBodyVel.y = Math.abs(g.crashBodyVel.y) * 0.25;
+          g.crashBodyVel.x *= 0.85;
+          g.crashBodyVel.z *= 0.85;
+        }
+
+        // Skateboard rolling away physics
+        g.crashBoardPos.x += g.crashBoardVel.x * dt;
+        g.crashBoardPos.y += g.crashBoardVel.y * dt;
+        g.crashBoardPos.z += g.crashBoardVel.z * dt;
+        g.crashBoardVel.y -= 16.0 * dt;
+        if (g.crashBoardPos.y < 0) {
+          g.crashBoardPos.y = 0;
+          g.crashBoardVel.y = Math.abs(g.crashBoardVel.y) * 0.32;
+        }
+
+        if (g.crashTimer <= 0) {
+          g.status = 'gameover';
+          setHud({ distance: Math.floor(g.distance), score: g.score, slowed: false });
+          setUiState('gameover');
+          if (onGameOverRef.current) {
+            onGameOverRef.current(g.score);
           }
         }
       }
@@ -1117,20 +1175,27 @@ export default function AsphaltOllie({
           }
         }
 
-        // 4. Landing absorption with bent knees
+        // 4. Landing absorption with deep knee flex & elastic rebound
         if (g.wasAirborne && py <= 0.02 && g.playerVy <= 0) {
           g.wasAirborne = false;
-          g.landingTimer = 0.34;
+          g.landingTimer = 0.44;
         }
         if (g.landingTimer > 0) {
           g.landingTimer = Math.max(0, g.landingTimer - dt);
-          landWeight = Math.sin((g.landingTimer / 0.34) * Math.PI);
+          const u = 1 - g.landingTimer / 0.44;
+          // Deep compression (0..0.38) -> elastic rebound up (0.38..0.72) -> settle
+          landWeight =
+            u < 0.38
+              ? Math.sin((u / 0.38) * Math.PI * 0.5)
+              : Math.cos(((u - 0.38) / 0.62) * Math.PI * 0.5) -
+                0.28 * Math.sin(((u - 0.38) / 0.62) * Math.PI * 2);
         }
       }
 
-      if (skaterModel.wheels && isPlaying) {
+      if (skaterModel.wheels && (isPlaying || g?.status === 'crashing')) {
+        const wSpeed = g?.status === 'crashing' ? 28 : g.speed * 5.2;
         for (const w of skaterModel.wheels) {
-          w.rotation.x -= g.speed * dt * 5.2;
+          w.rotation.x -= wSpeed * dt;
         }
       }
 
@@ -1138,127 +1203,163 @@ export default function AsphaltOllie({
         isPlaying && py <= 0.04 ? Math.sin(tNow * 9.5) * 0.55 + Math.sin(tNow * 15.8) * 0.45 : 0;
       const airBlend = Math.min(1, py / 0.55);
 
-      skaterModel.root.position.set(px, py + terrainBump * 0.008, Z_PLAYER);
-      skaterModel.shadow.position.set(px, 0.016, Z_PLAYER);
-      const shadowScale = Math.max(0.45, 1 - py * 0.18);
-      skaterModel.shadow.scale.set(shadowScale, shadowScale, 1);
-      if (skaterModel.shadow.material) {
-        skaterModel.shadow.material.opacity = Math.max(0.18, 0.85 - py * 0.28);
-      }
-
-      // Unified carving lean of board + body together around asphalt contact (zero foot slip)
-      skaterModel.skater.rotation.z = -carve * 0.34;
-      skaterModel.skater.rotation.y = -carve * 0.22;
-      skaterModel.skater.rotation.x = 0;
-
       const rig = skaterModel.rig;
-      if (rig?.body) {
-        const swayPhase = tNow * 3.4;
-        const armSway = Math.sin(swayPhase);
-        const shoulderTwist = Math.cos(swayPhase);
+      if (g?.status === 'crashing' && rig?.body && rig?.board) {
+        // 0.8s crash: character thrown & tumbling, skateboard rolling away separately
+        skaterModel.root.position.set(px, 0, Z_PLAYER);
+        skaterModel.shadow.visible = false;
+        skaterModel.skater.rotation.set(0, 0, 0);
 
-        // Board stays flat on asphalt when rolling/carving; tilts only for ollie pop/leveling
-        if (rig.board) {
-          const bRest = rig.board.userData.restRot;
-          rig.board.rotation.z = bRest.z;
-          const popPitch = popWeight * 0.58;
-          const airLevelPitch = airBlend * (0.28 * (1 - levelWeight) - 0.06 * levelWeight);
-          rig.board.rotation.x =
-            bRest.x + (airBlend > 0.05 || popWeight > 0.05 ? popPitch + airLevelPitch : 0);
-        }
+        const bRest = rig.board.userData.restPos;
+        rig.board.position.set(
+          bRest.x + g.crashBoardPos.x,
+          bRest.y + g.crashBoardPos.y,
+          bRest.z + g.crashBoardPos.z
+        );
+        rig.board.rotation.y += g.crashSide * 4.5 * dt;
+        rig.board.rotation.z += g.crashSide * 2.2 * dt;
 
-        // Foot-locked knee flexion: cruise pump + carve compression + crouch + landing
-        const cruiseFlex = isPlaying && py <= 0.04 ? 0.14 + 0.055 * Math.sin(tNow * 3.8) : 0.08;
-        const carveFlex = Math.abs(carve) * 0.14 * (1 - airBlend);
-        const groundFlex =
-          (cruiseFlex + carveFlex + preCrouch * 0.32 + landWeight * 0.30) * (1 - airBlend);
-        const frontPushBend = pushLift * 0.22;
-
-        // Drop body height proportionally to knee flex so both shoes remain glued to the deck
-        const bodyRestY = rig.body.userData.restPos.y;
-        rig.body.position.y =
-          bodyRestY - (groundFlex + frontPushBend) * 0.135 + tuckWeight * 0.12;
-
-        // Torso & shoulders: forward athletic lean, arm-counter twist, & carve lean
-        if (rig.torso) {
-          const tRest = rig.torso.userData.restRot;
-          rig.torso.rotation.x =
-            tRest.x -
-            pushLift * 0.24 -
-            preCrouch * 0.24 -
-            landWeight * 0.22 -
-            Math.abs(carve) * 0.10;
-          rig.torso.rotation.y = tRest.y + shoulderTwist * 0.09 - carve * 0.14;
-          rig.torso.rotation.z = tRest.z + armSway * 0.045 - carve * 0.10;
-        }
-
-        // Front leg: locked on front truck during cruise, carve, push, crouch, and landing
-        if (rig.leftLeg && rig.leftKnee) {
-          const lRest = rig.leftLeg.userData.restRot;
-          const lkRest = rig.leftKnee.userData.restRot;
-          rig.leftLeg.rotation.x =
-            lRest.x +
-            (groundFlex + frontPushBend) * 0.50 +
-            tuckWeight * 0.45 +
-            levelWeight * 0.22;
-          rig.leftKnee.rotation.x =
-            lkRest.x - (groundFlex + frontPushBend) * 1.00 - tuckWeight * 0.58;
-        }
-
-        // Back leg: locked on rear truck when riding; steps down to touch asphalt & push when accelerating/slowing
-        if (rig.rightLeg && rig.rightKnee) {
-          const rRest = rig.rightLeg.userData.restRot;
-          const rkRest = rig.rightKnee.userData.restRot;
-          if (pushLift > 0.01) {
-            rig.rightLeg.rotation.x = rRest.x + pushStroke * 0.72;
-            rig.rightLeg.rotation.z = rRest.z + pushLift * 0.20;
-            rig.rightKnee.rotation.x =
-              rkRest.x + pushLift * 0.36 - Math.max(0, -pushStroke) * 0.32;
-          } else {
-            rig.rightLeg.rotation.x =
-              rRest.x + groundFlex * 0.50 - popWeight * 0.34 + tuckWeight * 0.48;
-            rig.rightLeg.rotation.z = rRest.z;
-            rig.rightKnee.rotation.x =
-              rkRest.x - groundFlex * 1.00 + popWeight * 0.38 - tuckWeight * 0.62;
-          }
-        }
-
-        // Arms: rhythmic cruising balance sway, push counter-swing, & wide air balance
+        const bodyRest = rig.body.userData.restPos;
+        rig.body.position.set(
+          bodyRest.x + g.crashBodyPos.x,
+          bodyRest.y + g.crashBodyPos.y,
+          bodyRest.z + g.crashBodyPos.z
+        );
+        rig.body.rotation.x -= 8.5 * dt;
+        rig.body.rotation.z += g.crashSide * 5.5 * dt;
         if (rig.leftArm && rig.rightArm) {
-          const laRest = rig.leftArm.userData.restRot;
-          const raRest = rig.rightArm.userData.restRot;
-          const pushArmSwing = pushStroke * 0.65;
-          rig.leftArm.rotation.x =
-            laRest.x +
-            armSway * 0.22 +
-            pushArmSwing +
-            preCrouch * 0.22 +
-            landWeight * 0.25;
-          rig.leftArm.rotation.z =
-            laRest.z +
-            shoulderTwist * 0.10 +
-            airBlend * 0.85 -
-            preCrouch * 0.15 -
-            carve * 0.22;
-          rig.rightArm.rotation.x =
-            raRest.x -
-            armSway * 0.22 -
-            pushArmSwing +
-            preCrouch * 0.18 +
-            landWeight * 0.22;
-          rig.rightArm.rotation.z =
-            raRest.z -
-            shoulderTwist * 0.10 -
-            airBlend * 0.85 +
-            preCrouch * 0.15 -
-            carve * 0.22;
+          rig.leftArm.rotation.z = rig.leftArm.userData.restRot.z + 1.1;
+          rig.rightArm.rotation.z = rig.rightArm.userData.restRot.z - 1.1;
         }
       } else {
-        const targetRoll = -carve * 0.28;
-        skaterModel.skater.rotation.z += (targetRoll - skaterModel.skater.rotation.z) * 0.22;
-        if (skaterModel.leftArm && skaterModel.rightArm) {
-          skaterModel.leftArm.rotation.z = 0.42 + (py > 0.1 ? 0.55 : -carve * 0.2);
-          skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -carve * 0.2);
+        skaterModel.shadow.visible = true;
+        skaterModel.root.position.set(px, py + terrainBump * 0.008, Z_PLAYER);
+        skaterModel.shadow.position.set(px, 0.016, Z_PLAYER);
+        const shadowScale = Math.max(0.45, 1 - py * 0.18);
+        skaterModel.shadow.scale.set(shadowScale, shadowScale, 1);
+        if (skaterModel.shadow.material) {
+          skaterModel.shadow.material.opacity = Math.max(0.18, 0.85 - py * 0.28);
+        }
+
+        // Unified carving lean + ollie pitch of board & body together (keeps board glued to feet)
+        const olliePitch =
+          airBlend > 0.04 || popWeight > 0.04
+            ? popWeight * 0.24 + airBlend * (0.16 * (1 - levelWeight) - 0.05 * levelWeight)
+            : 0;
+        skaterModel.skater.rotation.z = -carve * 0.34;
+        skaterModel.skater.rotation.y = -carve * 0.22;
+        skaterModel.skater.rotation.x = olliePitch;
+
+        if (rig?.body) {
+          const swayPhase = tNow * 3.4;
+          const armSway = Math.sin(swayPhase);
+          const shoulderTwist = Math.cos(swayPhase);
+
+          // Reset crash offsets and keep board tucked right under both feet in air
+          if (rig.board) {
+            const bRestPos = rig.board.userData.restPos;
+            const bRestRot = rig.board.userData.restRot;
+            rig.board.position.set(bRestPos.x, bRestPos.y + tuckWeight * 0.12, bRestPos.z);
+            rig.board.rotation.set(bRestRot.x + popWeight * 0.12, bRestRot.y, bRestRot.z);
+          }
+
+          // Foot-locked knee flexion: cruise pump + carve compression + crouch + elastic landing rebound
+          const cruiseFlex = isPlaying && py <= 0.04 ? 0.14 + 0.055 * Math.sin(tNow * 3.8) : 0.08;
+          const carveFlex = Math.abs(carve) * 0.14 * (1 - airBlend);
+          const groundFlex =
+            (cruiseFlex + carveFlex + preCrouch * 0.34 + landWeight * 0.44) * (1 - airBlend);
+          const frontPushBend = pushLift * 0.22;
+
+          // Keep shoes pressed onto deck on ground AND when tucked in air
+          const bodyRest = rig.body.userData.restPos;
+          rig.body.rotation.set(0, 0, 0);
+          rig.body.position.set(
+            bodyRest.x,
+            bodyRest.y - (groundFlex + frontPushBend) * 0.135 - tuckWeight * 0.02,
+            bodyRest.z
+          );
+
+          // Torso & shoulders: forward athletic lean, arm-counter twist, & carve lean
+          if (rig.torso) {
+            const tRest = rig.torso.userData.restRot;
+            rig.torso.rotation.x =
+              tRest.x -
+              pushLift * 0.24 -
+              preCrouch * 0.26 -
+              Math.max(0, landWeight) * 0.24 -
+              Math.abs(carve) * 0.10;
+            rig.torso.rotation.y = tRest.y + shoulderTwist * 0.09 - carve * 0.14;
+            rig.torso.rotation.z = tRest.z + armSway * 0.045 - carve * 0.10;
+          }
+
+          // Front leg: locked on front truck during cruise, carve, push, crouch, ollie, and landing
+          if (rig.leftLeg && rig.leftKnee) {
+            const lRest = rig.leftLeg.userData.restRot;
+            const lkRest = rig.leftKnee.userData.restRot;
+            rig.leftLeg.rotation.x =
+              lRest.x +
+              (groundFlex + frontPushBend) * 0.50 +
+              tuckWeight * 0.42 +
+              levelWeight * 0.12;
+            rig.leftKnee.rotation.x =
+              lkRest.x - (groundFlex + frontPushBend) * 1.00 - tuckWeight * 0.68;
+          }
+
+          // Back leg: locked on rear truck when riding/jumping; steps down to touch asphalt & push when accelerating/slowing
+          if (rig.rightLeg && rig.rightKnee) {
+            const rRest = rig.rightLeg.userData.restRot;
+            const rkRest = rig.rightKnee.userData.restRot;
+            if (pushLift > 0.01) {
+              rig.rightLeg.rotation.x = rRest.x + pushStroke * 0.72;
+              rig.rightLeg.rotation.z = rRest.z + pushLift * 0.20;
+              rig.rightKnee.rotation.x =
+                rkRest.x + pushLift * 0.36 - Math.max(0, -pushStroke) * 0.32;
+            } else {
+              rig.rightLeg.rotation.x =
+                rRest.x + groundFlex * 0.50 - popWeight * 0.18 + tuckWeight * 0.42;
+              rig.rightLeg.rotation.z = rRest.z;
+              rig.rightKnee.rotation.x =
+                rkRest.x - groundFlex * 1.00 + popWeight * 0.18 - tuckWeight * 0.68;
+            }
+          }
+
+          // Arms: rhythmic cruising balance sway, push counter-swing, & wide open air balance
+          if (rig.leftArm && rig.rightArm) {
+            const laRest = rig.leftArm.userData.restRot;
+            const raRest = rig.rightArm.userData.restRot;
+            const pushArmSwing = pushStroke * 0.65;
+            rig.leftArm.rotation.x =
+              laRest.x +
+              armSway * 0.22 +
+              pushArmSwing +
+              preCrouch * 0.22 +
+              Math.max(0, landWeight) * 0.26;
+            rig.leftArm.rotation.z =
+              laRest.z +
+              shoulderTwist * 0.10 +
+              airBlend * 0.92 -
+              preCrouch * 0.15 -
+              carve * 0.22;
+            rig.rightArm.rotation.x =
+              raRest.x -
+              armSway * 0.22 -
+              pushArmSwing +
+              preCrouch * 0.18 +
+              Math.max(0, landWeight) * 0.24;
+            rig.rightArm.rotation.z =
+              raRest.z -
+              shoulderTwist * 0.10 -
+              airBlend * 0.92 +
+              preCrouch * 0.15 -
+              carve * 0.22;
+          }
+        } else {
+          const targetRoll = -carve * 0.28;
+          skaterModel.skater.rotation.z += (targetRoll - skaterModel.skater.rotation.z) * 0.22;
+          if (skaterModel.leftArm && skaterModel.rightArm) {
+            skaterModel.leftArm.rotation.z = 0.42 + (py > 0.1 ? 0.55 : -carve * 0.2);
+            skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -carve * 0.2);
+          }
         }
       }
 
@@ -1382,6 +1483,8 @@ export default function AsphaltOllie({
     if (!g || g.status !== 'playing') return;
     dragRef.current.active = true;
     dragRef.current.lastX = e.clientX;
+    dragRef.current.lastY = e.clientY;
+    dragRef.current.ollied = false;
   };
 
   const handlePointerMove = (e) => {
@@ -1389,7 +1492,12 @@ export default function AsphaltOllie({
     const rect = canvasRef.current?.getBoundingClientRect();
     if (!rect || rect.width <= 0) return;
     const dx = e.clientX - dragRef.current.lastX;
+    const dy = e.clientY - (dragRef.current.lastY ?? e.clientY);
     dragRef.current.lastX = e.clientX;
+    if (dy < -36 && !dragRef.current.ollied) {
+      dragRef.current.ollied = true;
+      triggerManualOllie();
+    }
     const deltaWorld = (dx / rect.width) * 9.8;
     gameRef.current.targetX = Math.max(-3.6, Math.min(3.6, gameRef.current.targetX + deltaWorld));
     gameRef.current.steerDir = dx < -1 ? -1 : dx > 1 ? 1 : 0;
