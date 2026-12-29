@@ -1335,8 +1335,8 @@ export default function AsphaltOllie({
         rig.body.rotation.x -= 8.5 * dt;
         rig.body.rotation.z += g.crashSide * 5.5 * dt;
         if (rig.leftArm && rig.rightArm) {
-          rig.leftArm.rotation.z = rig.leftArm.userData.restRot.z + 1.1;
-          rig.rightArm.rotation.z = rig.rightArm.userData.restRot.z - 1.1;
+          rig.leftArm.rotation.z = rig.leftArm.userData.restRot.z - 1.0;
+          rig.rightArm.rotation.z = rig.rightArm.userData.restRot.z + 1.0;
         }
       } else {
         skaterModel.shadow.visible = true;
@@ -1360,7 +1360,6 @@ export default function AsphaltOllie({
         if (rig?.body) {
           const swayPhase = tNow * 3.4;
           const armSway = Math.sin(swayPhase);
-          const shoulderTwist = Math.cos(swayPhase);
 
           // Reset crash offsets and keep board tucked right under both feet in air
           if (rig.board) {
@@ -1386,7 +1385,7 @@ export default function AsphaltOllie({
             bodyRest.z
           );
 
-          // Torso & shoulders: forward athletic lean, arm-counter twist, & pronounced carve lean
+          // Torso & shoulders: forward athletic lean & carve lean (no pointless side-to-side dancing)
           if (rig.torso) {
             const tRest = rig.torso.userData.restRot;
             rig.torso.rotation.x =
@@ -1395,8 +1394,8 @@ export default function AsphaltOllie({
               preCrouch * 0.28 -
               Math.max(0, landWeight) * 0.28 -
               Math.abs(carve) * 0.14;
-            rig.torso.rotation.y = tRest.y + shoulderTwist * 0.09 - carve * 0.18;
-            rig.torso.rotation.z = tRest.z + armSway * 0.045 - carve * 0.16;
+            rig.torso.rotation.y = tRest.y - carve * 0.18;
+            rig.torso.rotation.z = tRest.z - carve * 0.16;
           }
 
           // Front leg: locked on front truck during cruise, carve, push, crouch, ollie, and landing
@@ -1430,36 +1429,43 @@ export default function AsphaltOllie({
             }
           }
 
-          // Arms: rhythmic cruising balance sway, push counter-swing, wide in air & spread on landing
+          // Arms:
+          // - Cruising: close to body, small symmetric swing (never crossing behind back)
+          // - Pushing: symmetric swing opposite to pushing leg
+          // - Carving: outward balance opening with counterweight opposite to turn direction
+          // - Landing: arms dip & absorb impact alongside knee flex
+          // - Air (ramp/ollie): clean outward T-pose
           if (rig.leftArm && rig.rightArm) {
             const laRest = rig.leftArm.userData.restRot;
             const raRest = rig.rightArm.userData.restRot;
-            const pushArmSwing = pushStroke * 0.82;
-            const landSpread = Math.max(0, landWeight) * 0.68;
+            const cruiseArmSwing = (1 - airBlend) * (pushLift > 0.01 ? 0 : armSway * 0.08);
+            const pushArmSwing = pushStroke * 0.65;
+            const landAbsorbX = Math.max(0, landWeight) * 0.32;
+            const landAbsorbZ = Math.max(0, landWeight) * 0.34;
+            const carveAbs = Math.abs(carve) * (1 - airBlend);
+            const leftCounterZ = carveAbs * 0.24 + Math.max(0, carve) * (1 - airBlend) * 0.32;
+            const rightCounterZ = carveAbs * 0.24 + Math.max(0, -carve) * (1 - airBlend) * 0.32;
+            const airOpenZ = airBlend * 0.96;
+
+            // LeftArm (-X side): negative rotation.z opens arm OUTWARD
             rig.leftArm.rotation.x =
               laRest.x +
-              armSway * 0.22 +
+              cruiseArmSwing +
               pushArmSwing +
-              preCrouch * 0.22 +
-              Math.max(0, landWeight) * 0.26;
+              preCrouch * 0.20 +
+              landAbsorbX;
             rig.leftArm.rotation.z =
-              laRest.z +
-              shoulderTwist * 0.10 +
-              Math.max(airBlend * 0.92, landSpread) -
-              preCrouch * 0.15 -
-              carve * 0.26;
+              laRest.z - Math.max(airOpenZ, landAbsorbZ, leftCounterZ) + preCrouch * 0.06;
+
+            // RightArm (+X side): positive rotation.z opens arm OUTWARD
             rig.rightArm.rotation.x =
               raRest.x -
-              armSway * 0.22 -
+              cruiseArmSwing -
               pushArmSwing +
-              preCrouch * 0.18 +
-              Math.max(0, landWeight) * 0.24;
+              preCrouch * 0.20 +
+              landAbsorbX;
             rig.rightArm.rotation.z =
-              raRest.z -
-              shoulderTwist * 0.10 -
-              Math.max(airBlend * 0.92, landSpread) +
-              preCrouch * 0.15 -
-              carve * 0.26;
+              raRest.z + Math.max(airOpenZ, landAbsorbZ, rightCounterZ) - preCrouch * 0.06;
           }
         } else {
           const targetRoll = -carve * 0.28;
