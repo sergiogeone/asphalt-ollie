@@ -30,7 +30,8 @@ import {
   createGrassPBR,
   createPalmBarkPBR,
   createPalmFrondPBR,
-  createSandPBR
+  createSandPBR,
+  createWornLineTexture
 } from './pbrTextures';
 
 const W = 432;
@@ -284,17 +285,17 @@ export default function AsphaltOllie({
     const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3b4252, 0.85);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xffcb7d, 1.85);
-    dirLight.position.set(22, 15, -24);
+    const dirLight = new THREE.DirectionalLight(0xffcb7d, 1.9);
+    dirLight.position.set(24, 10.5, -14);
     dirLight.castShadow = true;
     dirLight.shadow.mapSize.width = 2048;
     dirLight.shadow.mapSize.height = 2048;
     dirLight.shadow.camera.near = 2;
-    dirLight.shadow.camera.far = 85;
-    dirLight.shadow.camera.left = -18;
-    dirLight.shadow.camera.right = 18;
-    dirLight.shadow.camera.top = 18;
-    dirLight.shadow.camera.bottom = -32;
+    dirLight.shadow.camera.far = 95;
+    dirLight.shadow.camera.left = -22;
+    dirLight.shadow.camera.right = 22;
+    dirLight.shadow.camera.top = 22;
+    dirLight.shadow.camera.bottom = -45;
     dirLight.shadow.bias = -0.0005;
     dirLight.shadow.normalBias = 0.02;
     dirLight.shadow.radius = 2.5;
@@ -318,6 +319,7 @@ export default function AsphaltOllie({
     const grassPbr = createGrassPBR(maxAniso, [22, 42]);
     const palmBarkPbr = createPalmBarkPBR(Math.min(4, maxAniso));
     const palmFrondPbr = createPalmFrondPBR(Math.min(4, maxAniso));
+    const wornLineTex = createWornLineTexture(Math.min(4, maxAniso));
 
     const asphaltMat = applyAntiTilingVariation(
       new THREE.MeshStandardMaterial({
@@ -325,10 +327,11 @@ export default function AsphaltOllie({
         normalMap: asphaltPbr.normalMap,
         normalScale: new THREE.Vector2(0.85, 0.85),
         roughnessMap: asphaltPbr.roughnessMap,
-        roughness: 1.0,
-        metalness: 0.04
+        roughness: 0.92,
+        metalness: 0.08,
+        envMapIntensity: 0.55
       }),
-      { scale: 0.16, colorStrength: 0.16, roughStrength: 0.14 }
+      { scale: 0.16, colorStrength: 0.16, roughStrength: 0.16 }
     );
 
     const sandMat = applyAntiTilingVariation(
@@ -376,7 +379,7 @@ export default function AsphaltOllie({
       })
     };
 
-    // Static Ground Planes (Asphalt, Beach, Ocean, Grass)
+    // Static Ground Planes (Asphalt, Beach, Animated Ocean, Grass)
     const roadPlane = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF_W * 2, 140), asphaltMat);
     roadPlane.rotation.x = -Math.PI / 2;
     roadPlane.position.set(0, 0, -52);
@@ -389,10 +392,70 @@ export default function AsphaltOllie({
     beachPlane.receiveShadow = true;
     scene.add(beachPlane);
 
-    const oceanPlane = new THREE.Mesh(
-      new THREE.PlaneGeometry(90, 140),
-      new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.18, metalness: 0.22 })
-    );
+    const uOceanTime = { value: 0 };
+    const oceanMat = new THREE.MeshStandardMaterial({
+      color: 0x0369a1,
+      roughness: 0.12,
+      metalness: 0.32,
+      envMapIntensity: 1.35
+    });
+    oceanMat.onBeforeCompile = (shader) => {
+      shader.uniforms.uOceanTime = uOceanTime;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uOceanTime;
+          varying vec3 vOceanWorld;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float w1 = sin(position.x * 0.45 + uOceanTime * 2.2) * 0.12;
+          float w2 = cos(position.y * 0.32 - uOceanTime * 1.6) * 0.09;
+          float w3 = sin((position.x + position.y) * 0.7 + uOceanTime * 2.9) * 0.04;
+          transformed.z += w1 + w2 + w3;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+          vOceanWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uOceanTime;
+          varying vec3 vOceanWorld;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#include <map_fragment>
+          float shoreX = -10.8;
+          float distShore = max(0.0, shoreX - vOceanWorld.x);
+          // Shallow turquoise near shore -> deep ocean blue
+          vec3 shallowCol = vec3(0.06, 0.58, 0.74);
+          vec3 deepCol = vec3(0.01, 0.30, 0.54);
+          diffuseColor.rgb = mix(shallowCol, deepCol, smoothstep(0.0, 14.0, distShore));
+
+          // Animated shoreline foam lapping onto sand
+          float waveEdge = 0.65 + sin(vOceanWorld.z * 0.45 + uOceanTime * 2.1) * 0.38
+                         + cos(vOceanWorld.z * 1.1 - uOceanTime * 1.5) * 0.18;
+          float foamBand = 1.0 - smoothstep(0.0, waveEdge + 0.55, distShore);
+          float foamNoise = 0.5 + 0.5 * sin(vOceanWorld.z * 2.8 + vOceanWorld.x * 3.1 + uOceanTime * 3.2);
+          float foam = clamp(foamBand * (0.65 + 0.45 * foamNoise), 0.0, 1.0);
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.95, 0.98, 1.0), foam * 0.85);
+
+          // Golden sun glint sparkles on wave crests
+          float sparkle = pow(max(0.0, sin(vOceanWorld.x * 1.8 + uOceanTime * 2.5) * cos(vOceanWorld.z * 1.4 - uOceanTime * 1.9)), 8.0);
+          float sunBand = exp(-pow((vOceanWorld.x + 24.0) * 0.08, 2.0));
+          diffuseColor.rgb += vec3(1.0, 0.85, 0.55) * sparkle * sunBand * 0.75;`
+        );
+    };
+    oceanMat.customProgramCacheKey = () => 'animated-coastal-ocean-v1';
+
+    const oceanPlane = new THREE.Mesh(new THREE.PlaneGeometry(90, 140, 28, 56), oceanMat);
     oceanPlane.rotation.x = -Math.PI / 2;
     oceanPlane.position.set(-ROAD_HALF_W - 6.5 - 45, -0.05, -52);
     scene.add(oceanPlane);
@@ -403,6 +466,46 @@ export default function AsphaltOllie({
     grassPlane.receiveShadow = true;
     scene.add(grassPlane);
 
+    // Ambient Dust Motes & Drifting Leaves in the Air
+    const dustCount = 75;
+    const dustPositions = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
+      dustPositions[i * 3] = (Math.random() - 0.5) * 16;
+      dustPositions[i * 3 + 1] = 0.4 + Math.random() * 4.5;
+      dustPositions[i * 3 + 2] = 6 - Math.random() * 68;
+    }
+    const dustGeo = new THREE.BufferGeometry();
+    dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+    const dustMat = new THREE.PointsMaterial({
+      color: 0xfef3c7,
+      size: 0.11,
+      transparent: true,
+      opacity: 0.55,
+      depthWrite: false
+    });
+    const ambientDust = new THREE.Points(dustGeo, dustMat);
+    scene.add(ambientDust);
+
+    const leafGeo = new THREE.PlaneGeometry(0.18, 0.08);
+    const leafMat = new THREE.MeshStandardMaterial({
+      color: 0x4ade80,
+      roughness: 0.65,
+      side: THREE.DoubleSide
+    });
+    const ambientLeaves = [];
+    for (let i = 0; i < 20; i++) {
+      const lm = new THREE.Mesh(leafGeo, leafMat);
+      lm.position.set((Math.random() - 0.5) * 12, 0.6 + Math.random() * 4.2, 4 - Math.random() * 55);
+      lm.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
+      lm.userData = {
+        vx: -0.6 - Math.random() * 0.9,
+        vy: -0.15 + Math.random() * 0.3,
+        spin: 1.5 + Math.random() * 2.5
+      };
+      scene.add(lm);
+      ambientLeaves.push(lm);
+    }
+
     // Guardrails (Left & Right)
     const railMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.6 });
     for (const rx of [-ROAD_HALF_W - 0.55, ROAD_HALF_W + 0.55]) {
@@ -412,9 +515,15 @@ export default function AsphaltOllie({
       scene.add(rail);
     }
 
-    // Scrolling road dashes, volumetric beveled curbs, and roadside scenery
-    const dashGeo = new THREE.PlaneGeometry(0.16, 2.4);
-    const dashMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+    // Scrolling worn road dashes, volumetric beveled curbs, and roadside scenery
+    const dashGeo = new THREE.PlaneGeometry(0.18, 2.45);
+    const dashMat = new THREE.MeshStandardMaterial({
+      map: wornLineTex,
+      transparent: true,
+      roughness: 0.72,
+      metalness: 0.02,
+      depthWrite: false
+    });
 
     const roadSegments = [];
     const SEGMENT_COUNT = 22;
@@ -427,7 +536,8 @@ export default function AsphaltOllie({
       for (const lx of [-LANES_X[2] / 2, LANES_X[2] / 2]) {
         const dash = new THREE.Mesh(dashGeo, dashMat);
         dash.rotation.x = -Math.PI / 2;
-        dash.position.set(lx, 0.015, 0);
+        dash.position.set(lx, 0.014, 0);
+        dash.receiveShadow = true;
         seg.add(dash);
       }
 
@@ -453,9 +563,9 @@ export default function AsphaltOllie({
       group.position.z = z;
 
       const rightPalm = createPalmTreeMesh(1, palmPbrMats);
-      rightPalm.position.set(ROAD_HALF_W + 2.4, 0, 0);
+      rightPalm.position.set(ROAD_HALF_W + 1.85, 0, 0);
       group.add(rightPalm);
-      palmSlots.push({ group, mesh: rightPalm, x: ROAD_HALF_W + 2.4, side: 1 });
+      palmSlots.push({ group, mesh: rightPalm, x: ROAD_HALF_W + 1.85, side: 1 });
 
       const bush = createBushMesh();
       bush.position.set(ROAD_HALF_W + 1.4, 0, -3.5);
@@ -804,6 +914,32 @@ export default function AsphaltOllie({
       camera.position.y += (4.1 + py * 0.45 - camera.position.y) * 0.12;
       camera.lookAt(px * 0.22, 1.2 + py * 0.3, -14);
 
+      uOceanTime.value = tNow;
+
+      // Animate floating dust motes & drifting leaves
+      const airScroll = g && g.status === 'playing' ? g.speed * dt * 0.85 : 3.5 * dt;
+      const dAttr = dustGeo.attributes.position;
+      for (let i = 0; i < dustCount; i++) {
+        let dx = dAttr.getX(i) - 0.35 * dt;
+        let dy = dAttr.getY(i) + Math.sin(tNow * 2.0 + i) * 0.12 * dt;
+        let dz = dAttr.getZ(i) + airScroll;
+        if (dz > 8) dz -= 70;
+        if (dx < -8) dx += 16;
+        dAttr.setXYZ(i, dx, dy, dz);
+      }
+      dAttr.needsUpdate = true;
+
+      for (const lm of ambientLeaves) {
+        lm.position.x += lm.userData.vx * dt;
+        lm.position.y += (lm.userData.vy + Math.sin(tNow * 3 + lm.position.z) * 0.25) * dt;
+        lm.position.z += airScroll * 1.1;
+        lm.rotation.x += lm.userData.spin * dt;
+        lm.rotation.z += lm.userData.spin * 0.7 * dt;
+        if (lm.position.z > 8 || lm.position.y < 0.15) {
+          lm.position.set(4 + Math.random() * 4, 2.2 + Math.random() * 3.0, -52 - Math.random() * 12);
+        }
+      }
+
       skyDome.rotation.y = -Math.PI / 2 + tNow * 0.004;
       composer.render();
       rafId = requestAnimationFrame(loop);
@@ -814,6 +950,12 @@ export default function AsphaltOllie({
       disposed = true;
       cancelAnimationFrame(rafId);
       envRT.dispose();
+      wornLineTex.dispose();
+      dustGeo.dispose();
+      dustMat.dispose();
+      leafGeo.dispose();
+      leafMat.dispose();
+      oceanMat.dispose();
       for (const pbr of [asphaltPbr, sandPbr, grassPbr, palmBarkPbr, palmFrondPbr]) {
         pbr.map.dispose();
         pbr.normalMap.dispose();

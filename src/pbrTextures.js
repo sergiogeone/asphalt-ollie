@@ -163,7 +163,7 @@ export function createAsphaltPBR(anisotropy = 8, repeat = [3, 42]) {
       const wear = Math.sin((x / size) * Math.PI * 6) * 0.04;
       const h = 0.5 + (grain - 0.5) * 0.28 + speck;
       height[i] = h;
-      rough[i] = 0.82 + (grain - 0.5) * 0.14 - wear;
+      rough[i] = Math.max(0.32, Math.min(0.92, 0.58 + (grain - 0.5) * 0.22 - wear * 3.5));
 
       const base = 52 + (grain - 0.5) * 22 + speck * 35 + wear * 28;
       const idx = i * 4;
@@ -371,4 +371,38 @@ export function createPalmFrondPBR(anisotropy = 4) {
   roughnessMap.needsUpdate = true;
 
   return { map, normalMap, roughnessMap };
+}
+
+export function createWornLineTexture(anisotropy = 4) {
+  const w = 64;
+  const h = 128;
+  const rng = mulberry32(606);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const edgeDist = Math.min(x / w, (w - 1 - x) / w, y / h, (h - 1 - y) / h);
+      const chip = rng();
+      const scratch = Math.sin(y * 0.45 + x * 0.2) * 0.15 + (chip - 0.5) * 0.55;
+      const alpha = edgeDist < 0.08 ? (edgeDist / 0.08) * (0.65 + chip * 0.35) : chip > 0.18 ? 0.92 : 0.28;
+      const shade = Math.max(190, Math.min(248, 232 + scratch * 32));
+      d[idx] = shade;
+      d[idx + 1] = shade - 2;
+      d[idx + 2] = shade - 8;
+      d[idx + 3] = Math.round(Math.max(0, Math.min(1, alpha)) * 255);
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.needsUpdate = true;
+  return tex;
 }
