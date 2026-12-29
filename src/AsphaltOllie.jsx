@@ -1,5 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
 import { sfx } from './sfx';
 import welcomeBg from './assets/welcome_bg.webp';
@@ -21,6 +26,113 @@ const H = 768;
 const Z_SPAWN = -105;
 const Z_PLAYER = 0;
 const Z_DESPAWN = 12;
+
+const VignetteShader = {
+  uniforms: {
+    tDiffuse: { value: null },
+    offset: { value: 1.05 },
+    darkness: { value: 0.42 }
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform sampler2D tDiffuse;
+    uniform float offset;
+    uniform float darkness;
+    varying vec2 vUv;
+    void main() {
+      vec4 texel = texture2D(tDiffuse, vUv);
+      vec2 uv = (vUv - vec2(0.5)) * vec2(offset);
+      float vig = clamp(1.0 - dot(uv, uv) * darkness, 0.0, 1.0);
+      gl_FragColor = vec4(texel.rgb * vig, texel.a);
+    }
+  `
+};
+
+function createSkyDome() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1024;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+
+  // Golden afternoon coastal sky gradient
+  const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  grad.addColorStop(0.0, '#1B5E9E');
+  grad.addColorStop(0.32, '#4A9AD4');
+  grad.addColorStop(0.47, '#99CBE8');
+  grad.addColorStop(0.52, '#F7D2A8');
+  grad.addColorStop(0.58, '#F0BE8A');
+  grad.addColorStop(1.0, '#334155');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Soft warm afternoon sun glow in the forward-right sky
+  const sunX = 640;
+  const sunY = 228;
+  const sunGlow = ctx.createRadialGradient(sunX, sunY, 6, sunX, sunY, 130);
+  sunGlow.addColorStop(0.0, 'rgba(255, 250, 224, 0.98)');
+  sunGlow.addColorStop(0.18, 'rgba(255, 224, 150, 0.65)');
+  sunGlow.addColorStop(0.55, 'rgba(253, 186, 116, 0.22)');
+  sunGlow.addColorStop(1.0, 'rgba(253, 186, 116, 0.0)');
+  ctx.fillStyle = sunGlow;
+  ctx.beginPath();
+  ctx.arc(sunX, sunY, 130, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Fluffy afternoon clouds
+  const clouds = [
+    { x: 140, y: 155, s: 1.0 },
+    { x: 340, y: 125, s: 1.25 },
+    { x: 520, y: 170, s: 0.85 },
+    { x: 760, y: 140, s: 1.15 },
+    { x: 920, y: 165, s: 0.95 }
+  ];
+  for (const c of clouds) {
+    ctx.save();
+    ctx.translate(c.x, c.y);
+    ctx.scale(c.s, c.s);
+    const puffs = [
+      [0, 0, 34],
+      [-28, 8, 24],
+      [30, 10, 26],
+      [-12, -12, 22],
+      [16, -8, 24]
+    ];
+    // Warm sunlit top
+    ctx.fillStyle = 'rgba(255, 249, 235, 0.85)';
+    for (const [px, py, r] of puffs) {
+      ctx.beginPath();
+      ctx.arc(px, py, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    // Soft golden-peach underside
+    ctx.fillStyle = 'rgba(253, 218, 180, 0.45)';
+    ctx.beginPath();
+    ctx.ellipse(0, 16, 52, 12, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+
+  const skyGeo = new THREE.SphereGeometry(142, 32, 24);
+  const skyMat = new THREE.MeshBasicMaterial({
+    map: tex,
+    side: THREE.BackSide,
+    fog: false,
+    depthWrite: false
+  });
+  const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+  skyMesh.rotation.y = -Math.PI / 2;
+  return skyMesh;
+}
 
 export default function AsphaltOllie({
   onGameOver,
@@ -131,33 +243,53 @@ export default function AsphaltOllie({
     });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.setSize(W, H, false);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.1;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x5bb6f5);
-    scene.fog = new THREE.Fog(0x8bd3fa, 45, 112);
+    scene.background = new THREE.Color(0x99cbe8);
+    scene.fog = new THREE.Fog(0xf0cba4, 42, 118);
 
-    const camera = new THREE.PerspectiveCamera(56, W / H, 0.2, 160);
+    const skyDome = createSkyDome();
+    scene.add(skyDome);
+
+    const camera = new THREE.PerspectiveCamera(56, W / H, 0.2, 165);
     camera.position.set(0, 4.1, 6.2);
     camera.lookAt(0, 1.3, -12);
 
-    // Lighting
-    const hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.95);
+    // Golden afternoon coastal lighting
+    const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3b4252, 0.85);
     scene.add(hemiLight);
 
-    const dirLight = new THREE.DirectionalLight(0xfffbeb, 1.35);
-    dirLight.position.set(16, 26, 12);
+    const dirLight = new THREE.DirectionalLight(0xffcb7d, 1.85);
+    dirLight.position.set(22, 15, -24);
     dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = 1024;
-    dirLight.shadow.mapSize.height = 1024;
+    dirLight.shadow.mapSize.width = 2048;
+    dirLight.shadow.mapSize.height = 2048;
     dirLight.shadow.camera.near = 2;
-    dirLight.shadow.camera.far = 70;
-    dirLight.shadow.camera.left = -16;
-    dirLight.shadow.camera.right = 16;
-    dirLight.shadow.camera.top = 16;
-    dirLight.shadow.camera.bottom = -28;
+    dirLight.shadow.camera.far = 85;
+    dirLight.shadow.camera.left = -18;
+    dirLight.shadow.camera.right = 18;
+    dirLight.shadow.camera.top = 18;
+    dirLight.shadow.camera.bottom = -32;
+    dirLight.shadow.bias = -0.0005;
+    dirLight.shadow.normalBias = 0.02;
+    dirLight.shadow.radius = 2.5;
     scene.add(dirLight);
+
+    // Postprocessing: Render -> subtle Bloom -> Vignette -> Output (ACESFilmic + sRGB)
+    const composer = new EffectComposer(renderer);
+    composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    composer.setSize(W, H);
+    composer.addPass(new RenderPass(scene, camera));
+    const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.24, 0.45, 0.86);
+    composer.addPass(bloomPass);
+    const vignettePass = new ShaderPass(VignetteShader);
+    composer.addPass(vignettePass);
+    composer.addPass(new OutputPass());
 
     // Static Ground Planes (Asphalt, Beach, Ocean, Grass)
     const roadPlane = new THREE.Mesh(
@@ -537,13 +669,15 @@ export default function AsphaltOllie({
       camera.position.y += (4.1 + py * 0.45 - camera.position.y) * 0.12;
       camera.lookAt(px * 0.22, 1.2 + py * 0.3, -14);
 
-      renderer.render(scene, camera);
+      skyDome.rotation.y = -Math.PI / 2 + tNow * 0.004;
+      composer.render();
       rafId = requestAnimationFrame(loop);
     };
 
     rafId = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(rafId);
+      composer.dispose();
       renderer.dispose();
     };
   }, [pushPopup]);
