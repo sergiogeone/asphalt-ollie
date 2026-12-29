@@ -178,7 +178,7 @@ export default function AsphaltOllie({
   modalOpenRef.current = modalOpen;
 
   const [uiState, setUiState] = useState('idle');
-  const [hud, setHud] = useState({ distance: 0, score: 0, slowed: false });
+  const [hud, setHud] = useState({ distance: 0, score: 0, speedKmh: 30, slowed: false });
   const [popups, setPopups] = useState([]);
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
@@ -239,9 +239,10 @@ export default function AsphaltOllie({
       slowTimer: 0,
       spawnTimer: 0.35,
       objects: [],
-      particles: []
+      particles: [],
+      lastSameLane: 2
     };
-    setHud({ distance: 0, score: 0, slowed: false });
+    setHud({ distance: 0, score: 0, speedKmh: 30, slowed: false });
     setPopups([]);
     setUiState('playing');
   }, []);
@@ -380,8 +381,8 @@ export default function AsphaltOllie({
     scene.environment = envRT.texture;
     pmrem.dispose();
 
-    const camera = new THREE.PerspectiveCamera(65, W / H, 0.2, 165);
-    camera.position.set(0, 2.75, 5.45);
+    const camera = new THREE.PerspectiveCamera(66, W / H, 0.2, 185);
+    camera.position.set(0, 3.05, 6.35);
     camera.lookAt(0, 0.85, -9.5);
 
     // Golden afternoon coastal lighting (near-only shadow frustum for 60fps mobile)
@@ -492,15 +493,15 @@ export default function AsphaltOllie({
     };
 
     // Static Ground Planes (Asphalt, Beach, Animated Ocean, Grass)
-    const roadPlane = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF_W * 2, 140), asphaltMat);
+    const roadPlane = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_HALF_W * 2, 170), asphaltMat);
     roadPlane.rotation.x = -Math.PI / 2;
-    roadPlane.position.set(0, 0, -52);
+    roadPlane.position.set(0, 0, -67);
     roadPlane.receiveShadow = true;
     scene.add(roadPlane);
 
-    const beachPlane = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 140), sandMat);
+    const beachPlane = new THREE.Mesh(new THREE.PlaneGeometry(6.5, 170), sandMat);
     beachPlane.rotation.x = -Math.PI / 2;
-    beachPlane.position.set(-ROAD_HALF_W - 3.25, -0.02, -52);
+    beachPlane.position.set(-ROAD_HALF_W - 3.25, -0.02, -67);
     beachPlane.receiveShadow = true;
     scene.add(beachPlane);
 
@@ -567,14 +568,14 @@ export default function AsphaltOllie({
     };
     oceanMat.customProgramCacheKey = () => 'animated-coastal-ocean-v1';
 
-    const oceanPlane = new THREE.Mesh(new THREE.PlaneGeometry(90, 140, 28, 56), oceanMat);
+    const oceanPlane = new THREE.Mesh(new THREE.PlaneGeometry(90, 170, 28, 64), oceanMat);
     oceanPlane.rotation.x = -Math.PI / 2;
-    oceanPlane.position.set(-ROAD_HALF_W - 6.5 - 45, -0.05, -52);
+    oceanPlane.position.set(-ROAD_HALF_W - 6.5 - 45, -0.05, -67);
     scene.add(oceanPlane);
 
-    const grassPlane = new THREE.Mesh(new THREE.PlaneGeometry(90, 140), grassMat);
+    const grassPlane = new THREE.Mesh(new THREE.PlaneGeometry(90, 170), grassMat);
     grassPlane.rotation.x = -Math.PI / 2;
-    grassPlane.position.set(ROAD_HALF_W + 45, -0.02, -52);
+    grassPlane.position.set(ROAD_HALF_W + 45, -0.02, -67);
     grassPlane.receiveShadow = true;
     scene.add(grassPlane);
 
@@ -612,10 +613,12 @@ export default function AsphaltOllie({
     const ambientDust = new THREE.Points(dustGeo, dustMat);
     scene.add(ambientDust);
 
-    const leafGeo = new THREE.PlaneGeometry(0.18, 0.08);
+    const leafGeo = new THREE.PlaneGeometry(0.11, 0.05);
     const leafMat = new THREE.MeshStandardMaterial({
       color: 0x4ade80,
-      roughness: 0.65,
+      roughness: 0.7,
+      transparent: true,
+      opacity: 0.72,
       side: THREE.DoubleSide
     });
     const LEAF_COUNT = 20;
@@ -647,20 +650,20 @@ export default function AsphaltOllie({
     // Guardrails (Left & Right)
     const railMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.6 });
     for (const rx of [-ROAD_HALF_W - 0.55, ROAD_HALF_W + 0.55]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 130), railMat);
-      rail.position.set(rx, 0.55, -50);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 170), railMat);
+      rail.position.set(rx, 0.55, -67);
       rail.castShadow = false;
       scene.add(rail);
     }
 
-    // Narrow median with continuous low curb (x=0) interrupted by marked crossing gaps every 66m
-    const SEGMENT_COUNT = 22;
-    const SEGMENT_SPACING = 6.0;
-    const isMedianGap = (idx) => idx % 11 === 4 || idx % 11 === 5; // 12m gap every 66m
+    // Narrow median with continuous low curb (x=0) interrupted by ~10.4m crossing gaps every ~104m
+    const SEGMENT_COUNT = 26;
+    const SEGMENT_SPACING = 6.5;
+    const isMedianGap = (idx) => idx % 10 === 4; // ~10.4m gap every ~104m
 
-    const medianCurbGeo = new THREE.BoxGeometry(0.28, 0.24, 5.92);
+    const medianCurbGeo = new THREE.BoxGeometry(0.28, 0.24, 6.42);
     const medianCurbMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.6, metalness: 0.1 });
-    const medianTopGeo = new THREE.BoxGeometry(0.22, 0.04, 5.92);
+    const medianTopGeo = new THREE.BoxGeometry(0.22, 0.04, 6.42);
     const medianTopMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55, metalness: 0.05 });
 
     const medianCurbInstanced = new THREE.InstancedMesh(medianCurbGeo, medianCurbMat, SEGMENT_COUNT);
@@ -669,21 +672,36 @@ export default function AsphaltOllie({
     medianCurbInstanced.receiveShadow = true;
     scene.add(medianCurbInstanced, medianTopInstanced);
 
-    // High-visibility floor stripes in median gaps so players spot crossings from afar
+    // High-visibility yellow/black hazard stripes & crossing arrows in median gaps (no blue)
     const gapCanvas = document.createElement('canvas');
     gapCanvas.width = 64;
     gapCanvas.height = 128;
     const gctx = gapCanvas.getContext('2d');
-    gctx.clearRect(0, 0, 64, 128);
-    gctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
-    for (let gy = 8; gy < 120; gy += 28) {
-      gctx.fillRect(6, gy, 52, 12);
+    gctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    gctx.fillRect(0, 0, 64, 128);
+    gctx.fillStyle = 'rgba(250, 204, 21, 0.95)';
+    for (let gy = 6; gy < 122; gy += 24) {
+      gctx.fillRect(6, gy, 52, 10);
     }
-    gctx.fillStyle = 'rgba(250, 204, 21, 0.9)';
-    gctx.fillRect(28, 0, 8, 128);
+    // Left/right yellow crossing triangles
+    gctx.fillStyle = 'rgba(253, 224, 71, 0.98)';
+    for (const cy of [32, 96]) {
+      gctx.beginPath();
+      gctx.moveTo(4, cy);
+      gctx.lineTo(16, cy - 8);
+      gctx.lineTo(16, cy + 8);
+      gctx.closePath();
+      gctx.fill();
+      gctx.beginPath();
+      gctx.moveTo(60, cy);
+      gctx.lineTo(48, cy - 8);
+      gctx.lineTo(48, cy + 8);
+      gctx.closePath();
+      gctx.fill();
+    }
     const gapTex = new THREE.CanvasTexture(gapCanvas);
     gapTex.colorSpace = THREE.SRGBColorSpace;
-    const medianGapGeo = new THREE.PlaneGeometry(0.92, 5.85);
+    const medianGapGeo = new THREE.PlaneGeometry(0.92, 6.35);
     medianGapGeo.rotateX(-Math.PI / 2);
     const medianGapMat = new THREE.MeshStandardMaterial({
       map: gapTex,
@@ -833,9 +851,9 @@ export default function AsphaltOllie({
       group.position.z = z;
 
       const rightPalm = createPalmTreeMesh(1, palmPbrMats);
-      rightPalm.position.set(ROAD_HALF_W + 1.85, 0, 0);
+      rightPalm.position.set(ROAD_HALF_W + 2.35, 0, 0);
       group.add(rightPalm);
-      palmSlots.push({ group, mesh: rightPalm, x: ROAD_HALF_W + 1.85, side: 1 });
+      palmSlots.push({ group, mesh: rightPalm, x: ROAD_HALF_W + 2.35, side: 1 });
 
       const bush = createBushMesh();
       bush.position.set(ROAD_HALF_W + 1.4, 0, -3.5);
@@ -847,9 +865,9 @@ export default function AsphaltOllie({
         group.add(streetlight);
       } else {
         const leftPalm = createPalmTreeMesh(-1, palmPbrMats);
-        leftPalm.position.set(-ROAD_HALF_W - 2.3, 0, 0);
+        leftPalm.position.set(-ROAD_HALF_W - 2.55, 0, 0);
         group.add(leftPalm);
-        palmSlots.push({ group, mesh: leftPalm, x: -ROAD_HALF_W - 2.3, side: -1 });
+        palmSlots.push({ group, mesh: leftPalm, x: -ROAD_HALF_W - 2.55, side: -1 });
       }
 
       if (i % 3 === 0) {
@@ -921,6 +939,7 @@ export default function AsphaltOllie({
           const im = new THREE.InstancedMesh(merged, mat, palmSlots.length);
           im.castShadow = true;
           im.receiveShadow = true;
+          im.frustumCulled = false;
           scene.add(im);
           palmInstancedMeshes.push(im);
         }
@@ -950,8 +969,24 @@ export default function AsphaltOllie({
       }
     };
 
-    const particleGeo = new THREE.BoxGeometry(0.14, 0.14, 0.14);
-    const particleMat = new THREE.MeshBasicMaterial({ color: 0x7dd3fc });
+    const splashCanvas = document.createElement('canvas');
+    splashCanvas.width = 64;
+    splashCanvas.height = 64;
+    const sCtx = splashCanvas.getContext('2d');
+    const sGrad = sCtx.createRadialGradient(32, 32, 2, 32, 32, 28);
+    sGrad.addColorStop(0.0, 'rgba(224, 242, 254, 0.95)');
+    sGrad.addColorStop(0.45, 'rgba(56, 189, 248, 0.78)');
+    sGrad.addColorStop(1.0, 'rgba(56, 189, 248, 0.0)');
+    sCtx.fillStyle = sGrad;
+    sCtx.fillRect(0, 0, 64, 64);
+    const splashTex = new THREE.CanvasTexture(splashCanvas);
+    splashTex.colorSpace = THREE.SRGBColorSpace;
+    const particleMat = new THREE.SpriteMaterial({
+      map: splashTex,
+      transparent: true,
+      opacity: 0.88,
+      depthWrite: false
+    });
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -964,7 +999,8 @@ export default function AsphaltOllie({
 
       if (g && g.status === 'playing' && !modalOpenRef.current) {
         g.elapsed += dt;
-        g.baseSpeed = Math.min(44, 19 + g.elapsed * 0.28);
+        const speedProgress = Math.min(1, g.distance / 1750);
+        g.baseSpeed = 19 + (46 - 19) * (1 - Math.pow(1 - speedProgress, 1.25));
         let targetSpeed = g.baseSpeed;
         if (g.slowTimer > 0) {
           g.slowTimer = Math.max(0, g.slowTimer - dt);
@@ -994,6 +1030,7 @@ export default function AsphaltOllie({
           setHud({
             distance: Math.floor(g.distance),
             score: g.score,
+            speedKmh: Math.round(g.speed * 1.6),
             slowed: g.slowTimer > 0
           });
         }
@@ -1039,7 +1076,7 @@ export default function AsphaltOllie({
 
         for (const sc of sceneryPool) {
           sc.position.z += scrollDz;
-          if (sc.position.z > 14) {
+          if (sc.position.z > 4.2) {
             sc.position.z -= SCENERY_COUNT * SCENERY_SPACING;
           }
           const near = sc.position.z > -26;
@@ -1086,7 +1123,10 @@ export default function AsphaltOllie({
         }
 
         // Spawn 4-lane traffic, ramps, puddles & occasional low manhole obstacles
-        const density = Math.min(1, g.elapsed / 50);
+        // Density keeps rising past the 1750m speed ceiling; rightPressure ramps early so camping right crashes <800m
+        const density = Math.min(1, g.distance / 2800);
+        const rightPressure = Math.min(1, g.distance / 900);
+        const spawnZ = -(95 + Math.max(0, g.speed - 19) * 1.45);
         g.spawnTimer -= dt;
         if (g.spawnTimer <= 0) {
           const blockedOncoming = new Set();
@@ -1097,7 +1137,7 @@ export default function AsphaltOllie({
 
           for (const o of g.objects) {
             if (o.type === 'car' || o.type === 'low') {
-              const checkZ = o.dir === 'same' ? -44 : -66;
+              const checkZ = o.dir === 'same' ? spawnZ + 60 : spawnZ + 38;
               if (o.z < checkZ) {
                 for (let li = 0; li < LANES_X.length; li++) {
                   if (Math.abs(LANES_X[li] - o.x) < o.halfW + 0.5) {
@@ -1107,12 +1147,12 @@ export default function AsphaltOllie({
                 }
               }
               // Prevent 2 cars side-by-side in the same direction OR 2 oncoming cars in parallel
-              if (o.type === 'car' && o.z < Z_SPAWN + 24) {
+              if (o.type === 'car' && o.z < spawnZ + 26) {
                 if (o.dir === 'same') sameNearSpawn = true;
                 if (o.dir === 'oncoming') oncomingNearSpawn = true;
               }
             }
-            if (o.type === 'ramp' && o.z > Z_SPAWN + 12 && o.z < Z_SPAWN + 52) {
+            if (o.type === 'ramp' && o.z > spawnZ + 12 && o.z < spawnZ + 54) {
               rampLandingClear = false;
             }
           }
@@ -1122,7 +1162,7 @@ export default function AsphaltOllie({
           const totalFree = freeOncoming.length + freeSame.length;
           const roll = Math.random();
 
-          if (roll < 0.14) {
+          if (roll < 0.13) {
             // Narrow ramp centered in an open lane so lane-snapped skater can ride it squarely
             const openAll = [...freeOncoming, ...freeSame];
             const laneIdx =
@@ -1131,19 +1171,19 @@ export default function AsphaltOllie({
                 : Math.floor(Math.random() * 4);
             const rampX = LANES_X[laneIdx];
             const rampMesh = createRampMesh(rampDeckMat);
-            rampMesh.position.set(rampX, 0, Z_SPAWN);
+            rampMesh.position.set(rampX, 0, spawnZ);
             objectsGroup.add(rampMesh);
             g.objects.push({
               type: 'ramp',
               x: rampX,
-              z: Z_SPAWN,
+              z: spawnZ,
               halfW: 0.45,
               halfD: 1.6,
               hit: false,
               mesh: rampMesh
             });
-            g.spawnTimer = 0.58 - density * 0.16;
-          } else if (roll < 0.24) {
+            g.spawnTimer = 0.56 - density * 0.18;
+          } else if (roll < 0.22) {
             // Occasional low manhole / debris obstacle in any lane (for manual ollie on flat road)
             const openAll = [...freeOncoming, ...freeSame];
             const laneIdx =
@@ -1152,79 +1192,83 @@ export default function AsphaltOllie({
                 : Math.floor(Math.random() * 4);
             const laneX = LANES_X[laneIdx];
             const lowMesh = createLowObstacleMesh();
-            lowMesh.position.set(laneX, 0, Z_SPAWN);
+            lowMesh.position.set(laneX, 0, spawnZ);
             objectsGroup.add(lowMesh);
             g.objects.push({
               type: 'low',
               x: laneX,
-              z: Z_SPAWN,
+              z: spawnZ,
               halfW: 0.58,
               halfD: 0.58,
               dodged: false,
               mesh: lowMesh
             });
-            g.spawnTimer = 0.58 - density * 0.18;
-          } else if (roll < 0.36) {
+            g.spawnTimer = 0.56 - density * 0.20;
+          } else if (roll < 0.33) {
             const laneX = LANES_X[Math.floor(Math.random() * 4)];
             const puddleMesh = createPuddleMesh();
-            puddleMesh.position.set(laneX, 0, Z_SPAWN);
+            puddleMesh.position.set(laneX, 0, spawnZ);
             objectsGroup.add(puddleMesh);
             g.objects.push({
               type: 'puddle',
               x: laneX,
-              z: Z_SPAWN,
+              z: spawnZ,
               halfW: 0.95,
               halfD: 0.95,
               hit: false,
               mesh: puddleMesh
             });
-            g.spawnTimer = 0.55 - density * 0.18;
+            g.spawnTimer = 0.52 - density * 0.18;
           } else if (rampLandingClear && totalFree >= 2) {
-            // Right lanes get progressively denser (52% -> 64%) so camping right gets tighter over time
-            const sameChance = 0.52 + density * 0.12;
+            // Right lanes get progressively denser early so camping right always crashes before 800m
+            const sameChance = 0.56 + rightPressure * 0.10;
             const wantSame = Math.random() < sameChance;
             if (wantSame && !sameNearSpawn && freeSame.length >= 1) {
-              const laneIdx = freeSame[Math.floor(Math.random() * freeSame.length)];
+              const otherSame = g.lastSameLane === 2 ? 3 : 2;
+              const laneIdx = freeSame.includes(otherSame)
+                ? otherSame
+                : freeSame[Math.floor(Math.random() * freeSame.length)];
+              g.lastSameLane = laneIdx;
               const laneX = LANES_X[laneIdx];
               const variant = Math.random() < 0.5 ? 'silver' : 'red';
               const carMesh = createCarMesh(variant);
-              carMesh.position.set(laneX, 0, Z_SPAWN);
+              carMesh.position.set(laneX, 0, spawnZ);
               carMesh.rotation.y = Math.PI;
               objectsGroup.add(carMesh);
               g.objects.push({
                 type: 'car',
                 dir: 'same',
                 x: laneX,
-                z: Z_SPAWN,
+                z: spawnZ,
                 halfW: 0.64,
                 halfD: 1.85,
                 dodged: false,
                 mesh: carMesh
               });
-              g.spawnTimer = 0.78 - density * 0.38;
+              g.spawnTimer = Math.max(0.28, 0.68 - rightPressure * 0.22 - density * 0.18);
             } else if (!oncomingNearSpawn && freeOncoming.length >= 1 && totalFree >= 2) {
               const laneIdx = freeOncoming[Math.floor(Math.random() * freeOncoming.length)];
               const laneX = LANES_X[laneIdx];
               const variant = Math.random() < 0.5 ? 'silver' : 'red';
               const carMesh = createCarMesh(variant);
-              carMesh.position.set(laneX, 0, Z_SPAWN);
+              carMesh.position.set(laneX, 0, spawnZ);
               objectsGroup.add(carMesh);
               g.objects.push({
                 type: 'car',
                 dir: 'oncoming',
                 x: laneX,
-                z: Z_SPAWN,
+                z: spawnZ,
                 halfW: 0.64,
                 halfD: 1.85,
                 dodged: false,
                 mesh: carMesh
               });
-              g.spawnTimer = 0.86 - density * 0.38;
+              g.spawnTimer = Math.max(0.32, 0.82 - density * 0.42);
             } else {
-              g.spawnTimer = 0.28;
+              g.spawnTimer = 0.24;
             }
           } else {
-            g.spawnTimer = 0.28;
+            g.spawnTimer = 0.24;
           }
         }
 
@@ -1235,10 +1279,11 @@ export default function AsphaltOllie({
           let wheelSpin = objSpeed;
           if (obj.type === 'car') {
             if (obj.dir === 'same') {
-              // Same-direction cars speed up slightly with distance (0.45 -> 0.61 of baseSpeed), always slower than skater
+              // Same-direction cars accelerate in parallel so overtaking difference stays consistent
+              const overtakeDelta = 9.5 + density * 4.5;
               const carForwardSpeed = Math.min(
                 g.speed * 0.78,
-                g.baseSpeed * (0.45 + density * 0.16)
+                Math.max(8, g.baseSpeed - overtakeDelta)
               );
               objSpeed = g.speed - carForwardSpeed;
               wheelSpin = -carForwardSpeed;
@@ -1317,7 +1362,9 @@ export default function AsphaltOllie({
               sfx.puddle(mutedRef.current);
               pushPopup('¡CHARCO!', '#38BDF8');
               for (let p = 0; p < 14; p++) {
-                const pm = new THREE.Mesh(particleGeo, particleMat);
+                const pm = new THREE.Sprite(particleMat);
+                const sSize = 0.22 + Math.random() * 0.14;
+                pm.scale.set(sSize, sSize, 1);
                 pm.position.set(g.playerX, 0.25, Z_PLAYER);
                 particlesGroup.add(pm);
                 g.particles.push({
@@ -1402,7 +1449,7 @@ export default function AsphaltOllie({
 
         if (g.crashTimer <= 0) {
           g.status = 'gameover';
-          setHud({ distance: Math.floor(g.distance), score: g.score, slowed: false });
+          setHud({ distance: Math.floor(g.distance), score: g.score, speedKmh: 0, slowed: false });
           setUiState('gameover');
           if (onGameOverRef.current) {
             onGameOverRef.current(g.score);
@@ -1696,7 +1743,8 @@ export default function AsphaltOllie({
         g.shake = 0;
       }
 
-      const targetFov = 65 + speedNorm * 8;
+      const aspectBoost = Math.max(0, (0.62 - camera.aspect) * 28);
+      const targetFov = 66 + aspectBoost + speedNorm * 7;
       if (Math.abs(camera.fov - targetFov) > 0.02) {
         camera.fov += (targetFov - camera.fov) * 0.08;
         camera.updateProjectionMatrix();
@@ -1704,11 +1752,11 @@ export default function AsphaltOllie({
       vignettePass.uniforms.uSpeedFactor.value +=
         (speedNorm - vignettePass.uniforms.uSpeedFactor.value) * 0.1;
 
-      camera.position.x += (px * 0.46 + swayX - camera.position.x) * 0.16;
-      camera.position.y += (2.75 + py * 0.48 + swayY - camera.position.y) * 0.14;
+      camera.position.x += (px * 0.62 + swayX - camera.position.x) * 0.18;
+      camera.position.y += (3.05 + py * 0.48 + swayY - camera.position.y) * 0.14;
       camera.position.x += shakeX;
       camera.position.y += shakeY;
-      camera.lookAt(px * 0.30 + shakeX * 0.4, 0.85 + py * 0.32 + shakeY * 0.4, -9.5);
+      camera.lookAt(px * 0.42 + shakeX * 0.4, 0.85 + py * 0.32 + shakeY * 0.4, -9.5);
       camera.rotation.z += swayRoll;
 
       uOceanTime.value = tNow;
@@ -1802,6 +1850,8 @@ export default function AsphaltOllie({
       rampDeckMat.dispose();
       palmPbrMats.palmBarkMat.dispose();
       palmPbrMats.palmFrondMat.dispose();
+      splashTex.dispose();
+      particleMat.dispose();
       composer.dispose();
       renderer.dispose();
     };
@@ -1872,6 +1922,7 @@ export default function AsphaltOllie({
             <div className="pointer-events-none absolute top-3 left-3 right-3 z-10 flex items-center justify-between gap-2 font-mono text-xs font-bold">
               <div className="bg-slate-900/80 text-sky-400 px-3 py-1.5 rounded-lg border border-white/10 flex items-center gap-2">
                 <span>{hud.distance} m</span>
+                <span className="text-slate-400 text-[11px] font-medium">{hud.speedKmh} km/h</span>
                 {hud.slowed && <span className="text-yellow-300">FRENADO</span>}
               </div>
               <button
