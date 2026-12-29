@@ -5,6 +5,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { Maximize2, Minimize2, Volume2, VolumeX } from 'lucide-react';
 import { sfx } from './sfx';
 import welcomeBg from './assets/welcome_bg.webp';
@@ -40,11 +41,12 @@ const Z_SPAWN = -105;
 const Z_PLAYER = 0;
 const Z_DESPAWN = 12;
 
-const VignetteShader = {
+const RadialBlurVignetteShader = {
   uniforms: {
     tDiffuse: { value: null },
     offset: { value: 1.05 },
-    darkness: { value: 0.42 }
+    darkness: { value: 0.42 },
+    uSpeedFactor: { value: 0.0 }
   },
   vertexShader: `
     varying vec2 vUv;
@@ -57,12 +59,23 @@ const VignetteShader = {
     uniform sampler2D tDiffuse;
     uniform float offset;
     uniform float darkness;
+    uniform float uSpeedFactor;
     varying vec2 vUv;
     void main() {
-      vec4 texel = texture2D(tDiffuse, vUv);
-      vec2 uv = (vUv - vec2(0.5)) * vec2(offset);
-      float vig = clamp(1.0 - dot(uv, uv) * darkness, 0.0, 1.0);
-      gl_FragColor = vec4(texel.rgb * vig, texel.a);
+      vec2 dir = vUv - vec2(0.5);
+      float dist = length(dir);
+      float edgeMask = smoothstep(0.26, 0.78, dist) * uSpeedFactor;
+      vec2 stepUv = dir * (0.018 * edgeMask);
+
+      vec4 col = texture2D(tDiffuse, vUv) * 0.36;
+      col += texture2D(tDiffuse, vUv - stepUv * 0.5) * 0.22;
+      col += texture2D(tDiffuse, vUv - stepUv) * 0.16;
+      col += texture2D(tDiffuse, vUv - stepUv * 1.6) * 0.14;
+      col += texture2D(tDiffuse, vUv - stepUv * 2.2) * 0.12;
+
+      vec2 vigUv = dir * vec2(offset);
+      float vig = clamp(1.0 - dot(vigUv, vigUv) * darkness, 0.0, 1.0);
+      gl_FragColor = vec4(col.rgb * vig, col.a);
     }
   `
 };
@@ -254,7 +267,8 @@ export default function AsphaltOllie({
       antialias: true,
       powerPreference: 'high-performance'
     });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const mobileDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    renderer.setPixelRatio(mobileDpr);
     renderer.setSize(W, H, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
@@ -277,38 +291,38 @@ export default function AsphaltOllie({
     scene.environment = envRT.texture;
     pmrem.dispose();
 
-    const camera = new THREE.PerspectiveCamera(56, W / H, 0.2, 165);
+    const camera = new THREE.PerspectiveCamera(54, W / H, 0.2, 165);
     camera.position.set(0, 4.1, 6.2);
     camera.lookAt(0, 1.3, -12);
 
-    // Golden afternoon coastal lighting
+    // Golden afternoon coastal lighting (near-only shadow frustum for 60fps mobile)
     const hemiLight = new THREE.HemisphereLight(0x93c5fd, 0x3b4252, 0.85);
     scene.add(hemiLight);
 
     const dirLight = new THREE.DirectionalLight(0xffcb7d, 1.9);
     dirLight.position.set(24, 10.5, -14);
     dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = 2048;
-    dirLight.shadow.mapSize.height = 2048;
+    dirLight.shadow.mapSize.width = 1024;
+    dirLight.shadow.mapSize.height = 1024;
     dirLight.shadow.camera.near = 2;
-    dirLight.shadow.camera.far = 95;
-    dirLight.shadow.camera.left = -22;
-    dirLight.shadow.camera.right = 22;
-    dirLight.shadow.camera.top = 22;
-    dirLight.shadow.camera.bottom = -45;
-    dirLight.shadow.bias = -0.0005;
-    dirLight.shadow.normalBias = 0.02;
-    dirLight.shadow.radius = 2.5;
+    dirLight.shadow.camera.far = 54;
+    dirLight.shadow.camera.left = -14;
+    dirLight.shadow.camera.right = 14;
+    dirLight.shadow.camera.top = 14;
+    dirLight.shadow.camera.bottom = -26;
+    dirLight.shadow.bias = -0.0006;
+    dirLight.shadow.normalBias = 0.025;
+    dirLight.shadow.radius = 2.0;
     scene.add(dirLight);
 
-    // Postprocessing: Render -> subtle Bloom -> Vignette -> Output (ACESFilmic + sRGB)
+    // Postprocessing: Render -> subtle Bloom -> Edge Motion Blur + Vignette -> Output (ACESFilmic + sRGB)
     const composer = new EffectComposer(renderer);
-    composer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    composer.setPixelRatio(mobileDpr);
     composer.setSize(W, H);
     composer.addPass(new RenderPass(scene, camera));
     const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.24, 0.45, 0.86);
     composer.addPass(bloomPass);
-    const vignettePass = new ShaderPass(VignetteShader);
+    const vignettePass = new ShaderPass(RadialBlurVignetteShader);
     composer.addPass(vignettePass);
     composer.addPass(new OutputPass());
 
@@ -492,31 +506,44 @@ export default function AsphaltOllie({
       roughness: 0.65,
       side: THREE.DoubleSide
     });
+    const LEAF_COUNT = 20;
+    const leafInstanced = new THREE.InstancedMesh(leafGeo, leafMat, LEAF_COUNT);
+    scene.add(leafInstanced);
     const ambientLeaves = [];
-    for (let i = 0; i < 20; i++) {
-      const lm = new THREE.Mesh(leafGeo, leafMat);
-      lm.position.set((Math.random() - 0.5) * 12, 0.6 + Math.random() * 4.2, 4 - Math.random() * 55);
-      lm.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, Math.random() * Math.PI);
-      lm.userData = {
+    const dummyObj = new THREE.Object3D();
+    for (let i = 0; i < LEAF_COUNT; i++) {
+      const state = {
+        x: (Math.random() - 0.5) * 12,
+        y: 0.6 + Math.random() * 4.2,
+        z: 4 - Math.random() * 55,
+        rx: Math.random() * Math.PI,
+        ry: Math.random() * Math.PI,
+        rz: Math.random() * Math.PI,
         vx: -0.6 - Math.random() * 0.9,
         vy: -0.15 + Math.random() * 0.3,
         spin: 1.5 + Math.random() * 2.5
       };
-      scene.add(lm);
-      ambientLeaves.push(lm);
+      dummyObj.position.set(state.x, state.y, state.z);
+      dummyObj.rotation.set(state.rx, state.ry, state.rz);
+      dummyObj.scale.set(1, 1, 1);
+      dummyObj.updateMatrix();
+      leafInstanced.setMatrixAt(i, dummyObj.matrix);
+      ambientLeaves.push(state);
     }
+    leafInstanced.instanceMatrix.needsUpdate = true;
 
     // Guardrails (Left & Right)
     const railMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.6 });
     for (const rx of [-ROAD_HALF_W - 0.55, ROAD_HALF_W + 0.55]) {
       const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 130), railMat);
       rail.position.set(rx, 0.55, -50);
-      rail.castShadow = true;
+      rail.castShadow = false;
       scene.add(rail);
     }
 
-    // Scrolling worn road dashes, volumetric beveled curbs, and roadside scenery
+    // Instanced worn road dashes & volumetric beveled curbs (3 draw calls total)
     const dashGeo = new THREE.PlaneGeometry(0.18, 2.45);
+    dashGeo.rotateX(-Math.PI / 2);
     const dashMat = new THREE.MeshStandardMaterial({
       map: wornLineTex,
       transparent: true,
@@ -525,34 +552,63 @@ export default function AsphaltOllie({
       depthWrite: false
     });
 
-    const roadSegments = [];
     const SEGMENT_COUNT = 22;
     const SEGMENT_SPACING = 6.0;
+    const dashInstanced = new THREE.InstancedMesh(dashGeo, dashMat, SEGMENT_COUNT * 2);
+    dashInstanced.receiveShadow = true;
+    scene.add(dashInstanced);
+
+    const curbRedProto = createCurbSegmentMesh(true, 3.0);
+    const curbWhiteProto = createCurbSegmentMesh(false, 3.0);
+    const curbRedInstanced = new THREE.InstancedMesh(
+      curbRedProto.geometry,
+      curbRedProto.material,
+      SEGMENT_COUNT
+    );
+    const curbWhiteInstanced = new THREE.InstancedMesh(
+      curbWhiteProto.geometry,
+      curbWhiteProto.material,
+      SEGMENT_COUNT
+    );
+    curbRedInstanced.receiveShadow = true;
+    curbWhiteInstanced.receiveShadow = true;
+    scene.add(curbRedInstanced, curbWhiteInstanced);
+
+    const roadSegZ = [];
     for (let i = 0; i < SEGMENT_COUNT; i++) {
-      const z = 8 - i * SEGMENT_SPACING;
-      const seg = new THREE.Group();
-      seg.position.z = z;
-
-      for (const lx of [-LANES_X[2] / 2, LANES_X[2] / 2]) {
-        const dash = new THREE.Mesh(dashGeo, dashMat);
-        dash.rotation.x = -Math.PI / 2;
-        dash.position.set(lx, 0.014, 0);
-        dash.receiveShadow = true;
-        seg.add(dash);
-      }
-
-      const isRed = i % 2 === 0;
-      for (const cx of [-ROAD_HALF_W - 0.18, ROAD_HALF_W + 0.18]) {
-        const curb = createCurbSegmentMesh(isRed, 3.0);
-        curb.position.set(cx, 0, 0);
-        seg.add(curb);
-      }
-
-      scene.add(seg);
-      roadSegments.push(seg);
+      roadSegZ.push(8 - i * SEGMENT_SPACING);
     }
 
-    // Scenery pool (glTF Palms, Streetlights, Road Signs, Utility Poles, Bushes)
+    const updateRoadInstances = () => {
+      let dIdx = 0;
+      let rIdx = 0;
+      let wIdx = 0;
+      for (let i = 0; i < SEGMENT_COUNT; i++) {
+        const z = roadSegZ[i];
+        for (const lx of [-LANES_X[2] / 2, LANES_X[2] / 2]) {
+          dummyObj.position.set(lx, 0.014, z);
+          dummyObj.rotation.set(0, 0, 0);
+          dummyObj.scale.set(1, 1, 1);
+          dummyObj.updateMatrix();
+          dashInstanced.setMatrixAt(dIdx++, dummyObj.matrix);
+        }
+        const isRed = i % 2 === 0;
+        for (const cx of [-ROAD_HALF_W - 0.18, ROAD_HALF_W + 0.18]) {
+          dummyObj.position.set(cx, 0, z);
+          dummyObj.rotation.set(0, 0, 0);
+          dummyObj.scale.set(1, 1, 1);
+          dummyObj.updateMatrix();
+          if (isRed) curbRedInstanced.setMatrixAt(rIdx++, dummyObj.matrix);
+          else curbWhiteInstanced.setMatrixAt(wIdx++, dummyObj.matrix);
+        }
+      }
+      dashInstanced.instanceMatrix.needsUpdate = true;
+      curbRedInstanced.instanceMatrix.needsUpdate = true;
+      curbWhiteInstanced.instanceMatrix.needsUpdate = true;
+    };
+    updateRoadInstances();
+
+    // Scenery pool (Instanced glTF Palms, Streetlights, Road Signs, Utility Poles, Bushes)
     const sceneryPool = [];
     const palmSlots = [];
     const SCENERY_COUNT = 12;
@@ -603,6 +659,24 @@ export default function AsphaltOllie({
     scene.add(skaterModel.root);
     scene.add(skaterModel.shadow);
 
+    let palmInstancedMeshes = [];
+    const updatePalmInstances = () => {
+      if (palmInstancedMeshes.length === 0) return;
+      for (let i = 0; i < palmSlots.length; i++) {
+        const slot = palmSlots[i];
+        dummyObj.position.set(slot.x, 0, slot.group.position.z);
+        dummyObj.rotation.set(0, 0, 0);
+        dummyObj.scale.set(slot.side < 0 ? -1 : 1, 1, 1);
+        dummyObj.updateMatrix();
+        for (const im of palmInstancedMeshes) {
+          im.setMatrixAt(i, dummyObj.matrix);
+        }
+      }
+      for (const im of palmInstancedMeshes) {
+        im.instanceMatrix.needsUpdate = true;
+      }
+    };
+
     let disposed = false;
     loadGameModels(palmPbrMats)
       .then(({ skaterModel: glbSkater, palmTemplate }) => {
@@ -613,14 +687,35 @@ export default function AsphaltOllie({
         scene.add(skaterModel.root);
         scene.add(skaterModel.shadow);
 
+        // Merge palmTemplate sub-meshes by material into InstancedMeshes
+        palmTemplate.updateMatrixWorld(true);
+        const byMat = new Map();
+        palmTemplate.traverse((obj) => {
+          if (obj.isMesh && obj.geometry) {
+            const gClone = obj.geometry.clone();
+            gClone.applyMatrix4(obj.matrixWorld);
+            const mat = obj.material;
+            if (!byMat.has(mat)) byMat.set(mat, []);
+            byMat.get(mat).push(gClone);
+          }
+        });
+
+        for (const [mat, geos] of byMat.entries()) {
+          const merged = mergeGeometries(geos, false);
+          for (const g of geos) g.dispose();
+          if (!merged) continue;
+          const im = new THREE.InstancedMesh(merged, mat, palmSlots.length);
+          im.castShadow = true;
+          im.receiveShadow = true;
+          scene.add(im);
+          palmInstancedMeshes.push(im);
+        }
+
         for (const slot of palmSlots) {
           slot.group.remove(slot.mesh);
-          const palm = palmTemplate.clone();
-          palm.position.set(slot.x, 0, 0);
-          if (slot.side < 0) palm.scale.x = -1;
-          slot.group.add(palm);
-          slot.mesh = palm;
+          slot.mesh = null;
         }
+        updatePalmInstances();
       })
       .catch(() => {
         // Keep procedural fallback if glTF load fails
@@ -697,7 +792,7 @@ export default function AsphaltOllie({
           }
         }
 
-        // Scroll road segments, PBR ground textures & scenery
+        // Scroll road segments, PBR ground textures & instanced scenery
         const scrollDz = g.speed * dt;
         const uvStep = (scrollDz * 42) / 140;
         for (const pbr of [asphaltPbr, sandPbr, grassPbr]) {
@@ -705,18 +800,28 @@ export default function AsphaltOllie({
           pbr.normalMap.offset.y = pbr.map.offset.y;
           pbr.roughnessMap.offset.y = pbr.map.offset.y;
         }
-        for (const seg of roadSegments) {
-          seg.position.z += scrollDz;
-          if (seg.position.z > 12) {
-            seg.position.z -= SEGMENT_COUNT * SEGMENT_SPACING;
+        for (let i = 0; i < SEGMENT_COUNT; i++) {
+          roadSegZ[i] += scrollDz;
+          if (roadSegZ[i] > 12) {
+            roadSegZ[i] -= SEGMENT_COUNT * SEGMENT_SPACING;
           }
         }
+        updateRoadInstances();
+
         for (const sc of sceneryPool) {
           sc.position.z += scrollDz;
           if (sc.position.z > 14) {
             sc.position.z -= SCENERY_COUNT * SCENERY_SPACING;
           }
+          const near = sc.position.z > -26;
+          if (sc.userData.nearShadow !== near) {
+            sc.userData.nearShadow = near;
+            sc.traverse((m) => {
+              if (m.isMesh) m.castShadow = near;
+            });
+          }
         }
+        updatePalmInstances();
 
         // Spawn obstacles & ramps
         g.spawnTimer -= dt;
@@ -803,6 +908,15 @@ export default function AsphaltOllie({
             }
           }
 
+          // Limit shadows to nearby obstacles for 60fps on mobile
+          const nearShadow = obj.z > -26;
+          if (obj.nearShadow !== nearShadow) {
+            obj.nearShadow = nearShadow;
+            obj.mesh.traverse((m) => {
+              if (m.isMesh) m.castShadow = nearShadow;
+            });
+          }
+
           if (obj.z > Z_DESPAWN) {
             objectsGroup.remove(obj.mesh);
             g.objects.splice(i, 1);
@@ -812,11 +926,23 @@ export default function AsphaltOllie({
           const hitZ = Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.55;
           const hitX = Math.abs(g.playerX - obj.x) < obj.halfW + 0.25;
 
+          // Soft camera shake when closely dodging an oncoming car or roadwork
+          if (
+            (obj.type === 'car' || obj.type === 'roadwork') &&
+            !obj.nearMissTriggered &&
+            Math.abs(obj.z - Z_PLAYER) < obj.halfD + 1.1 &&
+            Math.abs(g.playerX - obj.x) < obj.halfW + 1.25
+          ) {
+            obj.nearMissTriggered = true;
+            g.shake = Math.max(g.shake || 0, 0.13);
+          }
+
           if (hitZ && hitX) {
             if (obj.type === 'ramp' && !obj.hit && g.playerY < 1.1) {
               obj.hit = true;
               g.playerVy = 14.5;
               g.bonusPoints += 50;
+              g.shake = Math.max(g.shake || 0, 0.08);
               if (skaterModel.ollieAction) {
                 skaterModel.ollieAction.reset().play();
               }
@@ -825,6 +951,7 @@ export default function AsphaltOllie({
             } else if (obj.type === 'puddle' && !obj.hit && g.playerY < 0.45) {
               obj.hit = true;
               g.slowTimer = 1.6;
+              g.shake = Math.max(g.shake || 0, 0.11);
               sfx.puddle(mutedRef.current);
               pushPopup('¡CHARCO!', '#38BDF8');
               for (let p = 0; p < 14; p++) {
@@ -845,11 +972,13 @@ export default function AsphaltOllie({
                 if (!obj.dodged) {
                   obj.dodged = true;
                   g.bonusPoints += 100;
+                  g.shake = Math.max(g.shake || 0, 0.14);
                   sfx.airDodge(mutedRef.current);
                   pushPopup(obj.type === 'roadwork' ? '¡OBRA SALTADA +100!' : '+100 AIRE!', '#4ADE80');
                 }
               } else {
                 g.status = 'gameover';
+                g.shake = 0.28;
                 sfx.crash(mutedRef.current);
                 setHud({ distance: Math.floor(g.distance), score: g.score, slowed: false });
                 setUiState('gameover');
@@ -877,17 +1006,18 @@ export default function AsphaltOllie({
         }
       }
 
-      // Animate Skater (glTF AnimationMixer + spinning wheels + carve lean) & Camera
+      // Animate Skater (glTF AnimationMixer + spinning wheels + carve lean) & 3rd-person Camera
       const px = g ? g.playerX : 0;
       const py = g ? g.playerY : 0;
       const steer = g ? g.steerDir : 0;
       const tNow = now * 0.001;
-      const cruiseBob = g && g.status === 'playing' && py <= 0.05 ? Math.sin(tNow * 14) * 0.025 : 0;
+      const isPlaying = Boolean(g && g.status === 'playing');
+      const cruiseBob = isPlaying && py <= 0.05 ? Math.sin(tNow * 14) * 0.025 : 0;
 
-      if (skaterModel.mixer && g && g.status === 'playing') {
+      if (skaterModel.mixer && isPlaying) {
         skaterModel.mixer.update(dt * (g.speed / 22));
       }
-      if (skaterModel.wheels && g && g.status === 'playing') {
+      if (skaterModel.wheels && isPlaying) {
         for (const w of skaterModel.wheels) {
           w.rotation.x -= g.speed * dt * 3.8;
         }
@@ -909,15 +1039,42 @@ export default function AsphaltOllie({
         skaterModel.rightArm.rotation.z = -0.42 + (py > 0.1 ? -0.55 : -steer * 0.2);
       }
 
-      // Smooth camera follow
-      camera.position.x += (px * 0.42 - camera.position.x) * 0.12;
-      camera.position.y += (4.1 + py * 0.45 - camera.position.y) * 0.12;
-      camera.lookAt(px * 0.22, 1.2 + py * 0.3, -14);
+      // Third-person camera: subtle skating sway, speed-reactive FOV, dodge shake & edge blur
+      const speedNorm = isPlaying ? Math.max(0, Math.min(1, (g.speed - 18) / 26)) : 0;
+      const swayActive = isPlaying && py <= 0.08 ? 1 : 0;
+      const swayX = swayActive * Math.sin(tNow * 7.2) * 0.055;
+      const swayY = swayActive * Math.abs(Math.cos(tNow * 7.2)) * 0.045;
+      const swayRoll = swayActive * Math.sin(tNow * 7.2) * 0.012 - steer * 0.018;
+
+      let shakeX = 0;
+      let shakeY = 0;
+      if (g && g.shake > 0.002) {
+        shakeX = (Math.random() - 0.5) * g.shake;
+        shakeY = (Math.random() - 0.5) * g.shake * 0.7;
+        g.shake *= Math.pow(0.02, dt);
+      } else if (g) {
+        g.shake = 0;
+      }
+
+      const targetFov = 54 + speedNorm * 14;
+      if (Math.abs(camera.fov - targetFov) > 0.02) {
+        camera.fov += (targetFov - camera.fov) * 0.08;
+        camera.updateProjectionMatrix();
+      }
+      vignettePass.uniforms.uSpeedFactor.value +=
+        (speedNorm - vignettePass.uniforms.uSpeedFactor.value) * 0.1;
+
+      camera.position.x += (px * 0.44 + swayX - camera.position.x) * 0.14;
+      camera.position.y += (4.05 + py * 0.45 + swayY - camera.position.y) * 0.14;
+      camera.position.x += shakeX;
+      camera.position.y += shakeY;
+      camera.lookAt(px * 0.24 + shakeX * 0.4, 1.2 + py * 0.3 + shakeY * 0.4, -14);
+      camera.rotation.z += swayRoll;
 
       uOceanTime.value = tNow;
 
-      // Animate floating dust motes & drifting leaves
-      const airScroll = g && g.status === 'playing' ? g.speed * dt * 0.85 : 3.5 * dt;
+      // Animate floating dust motes & instanced drifting leaves
+      const airScroll = isPlaying ? g.speed * dt * 0.85 : 3.5 * dt;
       const dAttr = dustGeo.attributes.position;
       for (let i = 0; i < dustCount; i++) {
         let dx = dAttr.getX(i) - 0.35 * dt;
@@ -929,16 +1086,25 @@ export default function AsphaltOllie({
       }
       dAttr.needsUpdate = true;
 
-      for (const lm of ambientLeaves) {
-        lm.position.x += lm.userData.vx * dt;
-        lm.position.y += (lm.userData.vy + Math.sin(tNow * 3 + lm.position.z) * 0.25) * dt;
-        lm.position.z += airScroll * 1.1;
-        lm.rotation.x += lm.userData.spin * dt;
-        lm.rotation.z += lm.userData.spin * 0.7 * dt;
-        if (lm.position.z > 8 || lm.position.y < 0.15) {
-          lm.position.set(4 + Math.random() * 4, 2.2 + Math.random() * 3.0, -52 - Math.random() * 12);
+      for (let i = 0; i < LEAF_COUNT; i++) {
+        const lm = ambientLeaves[i];
+        lm.x += lm.vx * dt;
+        lm.y += (lm.vy + Math.sin(tNow * 3 + lm.z) * 0.25) * dt;
+        lm.z += airScroll * 1.1;
+        lm.rx += lm.spin * dt;
+        lm.rz += lm.spin * 0.7 * dt;
+        if (lm.z > 8 || lm.y < 0.15) {
+          lm.x = 4 + Math.random() * 4;
+          lm.y = 2.2 + Math.random() * 3.0;
+          lm.z = -52 - Math.random() * 12;
         }
+        dummyObj.position.set(lm.x, lm.y, lm.z);
+        dummyObj.rotation.set(lm.rx, lm.ry, lm.rz);
+        dummyObj.scale.set(1, 1, 1);
+        dummyObj.updateMatrix();
+        leafInstanced.setMatrixAt(i, dummyObj.matrix);
       }
+      leafInstanced.instanceMatrix.needsUpdate = true;
 
       skyDome.rotation.y = -Math.PI / 2 + tNow * 0.004;
       composer.render();
@@ -955,6 +1121,20 @@ export default function AsphaltOllie({
       dustMat.dispose();
       leafGeo.dispose();
       leafMat.dispose();
+      leafInstanced.dispose();
+      dashGeo.dispose();
+      dashMat.dispose();
+      dashInstanced.dispose();
+      curbRedProto.geometry.dispose();
+      curbRedProto.material.dispose();
+      curbRedInstanced.dispose();
+      curbWhiteProto.geometry.dispose();
+      curbWhiteProto.material.dispose();
+      curbWhiteInstanced.dispose();
+      for (const im of palmInstancedMeshes) {
+        im.geometry.dispose();
+        im.dispose();
+      }
       oceanMat.dispose();
       for (const pbr of [asphaltPbr, sandPbr, grassPbr, palmBarkPbr, palmFrondPbr]) {
         pbr.map.dispose();
