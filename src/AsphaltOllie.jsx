@@ -254,6 +254,21 @@ export default function AsphaltOllie({
     }
   }, []);
 
+  const togglePause = useCallback(() => {
+    const g = gameRef.current;
+    if (!g || modalOpenRef.current) return;
+    if (g.status === 'playing') {
+      g.status = 'paused';
+      keysRef.current.left = false;
+      keysRef.current.right = false;
+      dragRef.current.active = false;
+      setUiState('paused');
+    } else if (g.status === 'paused') {
+      g.status = 'playing';
+      setUiState('playing');
+    }
+  }, []);
+
   useEffect(() => {
     if (restartSignal > 0) {
       resetAndStart();
@@ -261,19 +276,33 @@ export default function AsphaltOllie({
   }, [restartSignal, resetAndStart]);
 
   useEffect(() => {
+    const isLeftKey = (e) => e.code === 'ArrowLeft' || e.code === 'KeyA' || e.key?.toLowerCase() === 'a';
+    const isRightKey = (e) => e.code === 'ArrowRight' || e.code === 'KeyD' || e.key?.toLowerCase() === 'd';
+    const isJumpKey = (e) => e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW' || e.key?.toLowerCase() === 'w';
+    const isPauseKey = (e) => e.code === 'KeyP' || e.code === 'Escape' || e.key?.toLowerCase() === 'p';
+    const isRestartKey = (e) => e.code === 'KeyR' || e.key?.toLowerCase() === 'r';
+
     const onKeyDown = (e) => {
       if (modalOpenRef.current) return;
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (e.code === 'ArrowLeft' || e.code === 'KeyA') {
+      const status = gameRef.current?.status || 'idle';
+
+      if (isPauseKey(e) && (status === 'playing' || status === 'paused')) {
+        e.preventDefault();
+        togglePause();
+      } else if (isRestartKey(e) && (status === 'gameover' || status === 'paused')) {
+        e.preventDefault();
+        resetAndStart();
+      } else if (isLeftKey(e)) {
         e.preventDefault();
         keysRef.current.left = true;
-      } else if (e.code === 'ArrowRight' || e.code === 'KeyD') {
+      } else if (isRightKey(e)) {
         e.preventDefault();
         keysRef.current.right = true;
-      } else if (e.code === 'Space' || e.code === 'ArrowUp' || e.code === 'KeyW') {
+      } else if (isJumpKey(e)) {
         e.preventDefault();
-        if (!gameRef.current || gameRef.current.status === 'idle') {
+        if (status === 'idle' || (e.code === 'Space' && status === 'gameover')) {
           resetAndStart();
         } else {
           triggerManualOllie();
@@ -281,8 +310,8 @@ export default function AsphaltOllie({
       }
     };
     const onKeyUp = (e) => {
-      if (e.code === 'ArrowLeft' || e.code === 'KeyA') keysRef.current.left = false;
-      if (e.code === 'ArrowRight' || e.code === 'KeyD') keysRef.current.right = false;
+      if (isLeftKey(e)) keysRef.current.left = false;
+      if (isRightKey(e)) keysRef.current.right = false;
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
@@ -290,7 +319,7 @@ export default function AsphaltOllie({
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [resetAndStart]);
+  }, [resetAndStart, triggerManualOllie, togglePause]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -1654,7 +1683,21 @@ export default function AsphaltOllie({
                 v{pkg.version}
               </span>
             </div>
-            <div className="relative z-10 pb-4">
+            <div className="relative z-10 pb-3 flex flex-col items-center gap-2.5 w-full max-w-[260px]">
+              <div className="w-full rounded-xl bg-black/65 backdrop-blur-sm border border-white/15 px-3 py-2 text-[11px] font-mono text-zinc-200 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Moverse</span>
+                  <span className="font-bold text-cyan-200">A / D · ← / → · Deslizar</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Ollie</span>
+                  <span className="font-bold text-cyan-200">Espacio / ↑ / Subir</span>
+                </div>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-zinc-400">Pausa</span>
+                  <span className="font-bold text-cyan-200">P / Esc</span>
+                </div>
+              </div>
               <button
                 type="button"
                 onClick={(e) => {
@@ -1664,6 +1707,31 @@ export default function AsphaltOllie({
                 className="font-mono text-xs sm:text-sm font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-6 py-2.5 rounded-full shadow-xl border-2 border-white/80 transition cursor-pointer"
               >
                 Empezar partida
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Pause Screen */}
+        {uiState === 'paused' && (
+          <div className="absolute inset-0 z-10 bg-[#090F1E]/85 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="w-full max-w-[240px] flex flex-col items-center gap-3 text-center">
+              <p className="font-display text-2xl font-black uppercase tracking-wider text-white">
+                Pausa
+              </p>
+              <button
+                type="button"
+                onClick={togglePause}
+                className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-4 py-2.5 rounded-xl transition cursor-pointer"
+              >
+                Reanudar (P / Esc)
+              </button>
+              <button
+                type="button"
+                onClick={resetAndStart}
+                className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-white/10 hover:bg-white/20 text-white border border-white/15 px-4 py-2 rounded-xl transition cursor-pointer"
+              >
+                Reiniciar (R)
               </button>
             </div>
           </div>
@@ -1705,6 +1773,10 @@ export default function AsphaltOllie({
                   </button>
                 )}
               </div>
+              <p className="font-mono text-[10px] text-zinc-400">
+                Pulsa <span className="text-cyan-300 font-bold">R</span> o{' '}
+                <span className="text-cyan-300 font-bold">Espacio</span> para reiniciar
+              </p>
               <span className="font-mono text-[10px] text-zinc-500">v{pkg.version}</span>
             </div>
           </div>
