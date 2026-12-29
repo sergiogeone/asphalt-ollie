@@ -1042,7 +1042,7 @@ export default function AsphaltOllie({
               type: 'car',
               x: laneX,
               z: Z_SPAWN,
-              halfW: 0.84,
+              halfW: 0.72,
               halfD: 1.85,
               dodged: false,
               mesh: carMesh

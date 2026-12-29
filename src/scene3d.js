@@ -580,8 +580,8 @@ export function createCarMesh(variant = 'silver') {
   const shadow = createContactShadow(2.1, 4.3);
   g.add(shadow);
 
-  // Occupy ~2/3 of a 2.6m lane (1.70m) so cars pass cleanly on both sides of 0.86m lane-line ramps
-  g.scale.x = 0.86;
+  // Occupy ~0.58 of a 2.6m lane (1.49m mirrors / 1.39m wheels) so cars pass ramps with clear margin on both sides
+  g.scale.x = 0.66;
 
   return g;
 }
