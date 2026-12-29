@@ -614,7 +614,7 @@ export function createCarMesh(variant = 'silver') {
 export function createLowObstacleMesh() {
   const g = new THREE.Group();
   const rimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45, metalness: 0.2 });
-  const ironMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.65 });
+  const slatMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.4, metalness: 0.5 });
   const holeMat = new THREE.MeshBasicMaterial({ color: 0x090d16 });
 
   const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.02, 16), holeMat);
@@ -623,8 +623,16 @@ export function createLowObstacleMesh() {
   collar.rotation.x = Math.PI / 2;
   collar.position.y = 0.04;
 
-  // Raised cast-iron lid tilted open on one side
-  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.06, 16), ironMat);
+  // Light-gray grate slats across the manhole opening
+  for (const sz of [-0.24, -0.08, 0.08, 0.24]) {
+    const barW = Math.sqrt(Math.max(0.1, 0.44 * 0.44 - sz * sz)) * 1.9;
+    const slat = new THREE.Mesh(new THREE.BoxGeometry(barW, 0.03, 0.06), slatMat);
+    slat.position.set(0, 0.03, sz);
+    g.add(slat);
+  }
+
+  // Raised light-gray lid tilted open on one side
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.06, 16), slatMat);
   lid.position.set(0.14, 0.20, 0);
   lid.rotation.z = 0.68;
   lid.castShadow = true;
@@ -750,19 +758,21 @@ export function createCurbSegmentMesh(isRed, length = 3.0) {
 export function createPuddleMesh() {
   const g = new THREE.Group();
   const waterMat = new THREE.MeshPhysicalMaterial({
-    color: 0x164e63,
-    roughness: 0.04,
-    metalness: 0.14,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    envMapIntensity: 2.4,
+    color: 0x0284c7,
+    emissive: 0x0369a1,
+    emissiveIntensity: 0.28,
+    roughness: 0.14,
+    metalness: 0.08,
+    clearcoat: 0.75,
+    clearcoatRoughness: 0.08,
+    envMapIntensity: 1.1,
     transparent: true,
-    opacity: 0.72
+    opacity: 0.90
   });
   const rimMat = new THREE.MeshBasicMaterial({
-    color: 0x7dd3fc,
+    color: 0xe0f2fe,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.78,
     depthWrite: false
   });
 
@@ -780,7 +790,7 @@ export function createPuddleMesh() {
   sub2.rotation.x = -Math.PI / 2;
   sub2.position.set(-0.52, 0.016, -0.18);
 
-  const rim = new THREE.Mesh(new THREE.RingGeometry(0.98, 1.08, 22), rimMat);
+  const rim = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.10, 24), rimMat);
   rim.rotation.x = -Math.PI / 2;
   rim.scale.set(1.05, 0.74, 1);
   rim.position.y = 0.017;

@@ -1159,7 +1159,7 @@ export default function AsphaltOllie({
                 if (o.dir === 'oncoming') oncomingNearSpawn = true;
               }
             }
-            if (o.type === 'puddle' && Math.abs(o.z - spawnZ) < 18) {
+            if (o.type === 'puddle' && Math.abs(o.z - spawnZ) < 12) {
               for (let li = 0; li < LANES_X.length; li++) {
                 if (Math.abs(LANES_X[li] - o.x) < 0.8) puddleLanesNearSpawn.add(li);
               }
@@ -1177,7 +1177,7 @@ export default function AsphaltOllie({
           );
           const roll = Math.random();
 
-          if (roll < 0.13) {
+          if (roll < 0.12) {
             // Narrow ramp centered in an open lane so lane-snapped skater can ride it squarely
             const openAll = [...freeOncoming, ...freeSame];
             const laneIdx =
@@ -1198,7 +1198,7 @@ export default function AsphaltOllie({
               mesh: rampMesh
             });
             g.spawnTimer = 0.56 - density * 0.18;
-          } else if (roll < 0.22) {
+          } else if (roll < 0.21) {
             // Occasional low manhole / debris obstacle in any lane (for manual ollie on flat road)
             const openAll = [...freeOncoming, ...freeSame];
             const laneIdx =
@@ -1219,7 +1219,7 @@ export default function AsphaltOllie({
               mesh: lowMesh
             });
             g.spawnTimer = 0.56 - density * 0.20;
-          } else if (roll < 0.33) {
+          } else if (roll < 0.45) {
             const eligiblePuddleLanes = [...freeOncoming, ...freeSame].filter(
               (li) => !puddleLanesNearSpawn.has(li) && !(nearMedianGap && (li === 1 || li === 2))
             );
@@ -1238,7 +1238,7 @@ export default function AsphaltOllie({
                 hit: false,
                 mesh: puddleMesh
               });
-              g.spawnTimer = 0.52 - density * 0.18;
+              g.spawnTimer = 0.48 - density * 0.16;
             } else {
               g.spawnTimer = 0.16;
             }
