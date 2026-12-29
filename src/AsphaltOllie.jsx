@@ -1211,7 +1211,7 @@ export default function AsphaltOllie({
       let landWeight = 0;
 
       if (g && isPlaying) {
-        const targetCarve = Math.max(-1, Math.min(1, g.playerVx / 7.2));
+        const targetCarve = Math.max(-1, Math.min(1, g.playerVx / 5.4));
         g.smoothCarve += (targetCarve - g.smoothCarve) * (1 - Math.exp(-10.0 * dt));
         carve = g.smoothCarve;
 
@@ -1231,24 +1231,24 @@ export default function AsphaltOllie({
           }
         }
 
-        // 2. Back-foot push cycle (triggered ONLY by acceleration or deceleration, never a fixed timer)
+        // 2. Fluid, pronounced back-foot push cycle (ONLY when accelerating or losing speed)
         if (g.pushPhase > 0) {
-          g.pushPhase += dt / 0.72;
+          g.pushPhase += dt / 0.88;
           if (g.pushPhase >= 1 || py > 0.12 || preCrouch > 0.25) {
             g.pushPhase = 0;
           } else {
             const p = g.pushPhase;
-            if (p < 0.22) {
-              pushLift = Math.sin((p / 0.22) * Math.PI * 0.5);
-              pushStroke = 0.45 * pushLift;
-            } else if (p < 0.68) {
+            if (p < 0.24) {
+              pushLift = Math.sin((p / 0.24) * Math.PI * 0.5);
+              pushStroke = 0.58 * pushLift;
+            } else if (p < 0.70) {
               pushLift = 1;
-              const s = (p - 0.22) / 0.46;
-              pushStroke = 0.45 - s * 1.05; // Foot planted on asphalt, sweeping backward
+              const s = (p - 0.24) / 0.46;
+              pushStroke = 0.58 - s * 1.40; // Smooth, marked push stroke along asphalt
             } else {
-              const r = (p - 0.68) / 0.32;
+              const r = (p - 0.70) / 0.30;
               pushLift = Math.cos(r * Math.PI * 0.5);
-              pushStroke = -0.60 * pushLift;
+              pushStroke = -0.82 * pushLift;
             }
           }
         }
@@ -1272,12 +1272,11 @@ export default function AsphaltOllie({
         // 4. Landing absorption with deep knee flex & elastic rebound
         if (g.wasAirborne && py <= 0.02 && g.playerVy <= 0) {
           g.wasAirborne = false;
-          g.landingTimer = 0.44;
+          g.landingTimer = 0.46;
         }
         if (g.landingTimer > 0) {
           g.landingTimer = Math.max(0, g.landingTimer - dt);
-          const u = 1 - g.landingTimer / 0.44;
-          // Deep compression (0..0.38) -> elastic rebound up (0.38..0.72) -> settle
+          const u = 1 - g.landingTimer / 0.46;
           landWeight =
             u < 0.38
               ? Math.sin((u / 0.38) * Math.PI * 0.5)
@@ -1335,13 +1334,13 @@ export default function AsphaltOllie({
           skaterModel.shadow.material.opacity = Math.max(0.18, 0.85 - py * 0.28);
         }
 
-        // Unified carving lean + ollie pitch of board & body together (keeps board glued to feet)
+        // Unified carving lean + ollie pitch of board & body together (keeps both feet locked on board)
         const olliePitch =
           airBlend > 0.04 || popWeight > 0.04
             ? popWeight * 0.24 + airBlend * (0.16 * (1 - levelWeight) - 0.05 * levelWeight)
             : 0;
-        skaterModel.skater.rotation.z = -carve * 0.34;
-        skaterModel.skater.rotation.y = -carve * 0.22;
+        skaterModel.skater.rotation.z = -carve * 0.44;
+        skaterModel.skater.rotation.y = -carve * 0.28;
         skaterModel.skater.rotation.x = olliePitch;
 
         if (rig?.body) {
@@ -1357,12 +1356,12 @@ export default function AsphaltOllie({
             rig.board.rotation.set(bRestRot.x + popWeight * 0.12, bRestRot.y, bRestRot.z);
           }
 
-          // Foot-locked knee flexion: cruise pump + carve compression + crouch + elastic landing rebound
+          // Foot-locked knee flexion: cruise pump + carve compression + crouch + deep landing rebound
           const cruiseFlex = isPlaying && py <= 0.04 ? 0.14 + 0.055 * Math.sin(tNow * 3.8) : 0.08;
-          const carveFlex = Math.abs(carve) * 0.14 * (1 - airBlend);
+          const carveFlex = Math.abs(carve) * 0.18 * (1 - airBlend);
           const groundFlex =
-            (cruiseFlex + carveFlex + preCrouch * 0.34 + landWeight * 0.44) * (1 - airBlend);
-          const frontPushBend = pushLift * 0.22;
+            (cruiseFlex + carveFlex + preCrouch * 0.36 + landWeight * 0.54) * (1 - airBlend);
+          const frontPushBend = pushLift * 0.30;
 
           // Keep shoes pressed onto deck on ground AND when tucked in air
           const bodyRest = rig.body.userData.restPos;
@@ -1373,17 +1372,17 @@ export default function AsphaltOllie({
             bodyRest.z
           );
 
-          // Torso & shoulders: forward athletic lean, arm-counter twist, & carve lean
+          // Torso & shoulders: forward athletic lean, arm-counter twist, & pronounced carve lean
           if (rig.torso) {
             const tRest = rig.torso.userData.restRot;
             rig.torso.rotation.x =
               tRest.x -
-              pushLift * 0.24 -
-              preCrouch * 0.26 -
-              Math.max(0, landWeight) * 0.24 -
-              Math.abs(carve) * 0.10;
-            rig.torso.rotation.y = tRest.y + shoulderTwist * 0.09 - carve * 0.14;
-            rig.torso.rotation.z = tRest.z + armSway * 0.045 - carve * 0.10;
+              pushLift * 0.30 -
+              preCrouch * 0.28 -
+              Math.max(0, landWeight) * 0.28 -
+              Math.abs(carve) * 0.14;
+            rig.torso.rotation.y = tRest.y + shoulderTwist * 0.09 - carve * 0.18;
+            rig.torso.rotation.z = tRest.z + armSway * 0.045 - carve * 0.16;
           }
 
           // Front leg: locked on front truck during cruise, carve, push, crouch, ollie, and landing
@@ -1404,10 +1403,10 @@ export default function AsphaltOllie({
             const rRest = rig.rightLeg.userData.restRot;
             const rkRest = rig.rightKnee.userData.restRot;
             if (pushLift > 0.01) {
-              rig.rightLeg.rotation.x = rRest.x + pushStroke * 0.72;
-              rig.rightLeg.rotation.z = rRest.z + pushLift * 0.20;
+              rig.rightLeg.rotation.x = rRest.x + pushStroke * 0.85;
+              rig.rightLeg.rotation.z = rRest.z + pushLift * 0.24;
               rig.rightKnee.rotation.x =
-                rkRest.x + pushLift * 0.36 - Math.max(0, -pushStroke) * 0.32;
+                rkRest.x + pushLift * 0.42 - Math.max(0, -pushStroke) * 0.36;
             } else {
               rig.rightLeg.rotation.x =
                 rRest.x + groundFlex * 0.50 - popWeight * 0.18 + tuckWeight * 0.42;
@@ -1417,11 +1416,12 @@ export default function AsphaltOllie({
             }
           }
 
-          // Arms: rhythmic cruising balance sway, push counter-swing, & wide open air balance
+          // Arms: rhythmic cruising balance sway, push counter-swing, wide in air & spread on landing
           if (rig.leftArm && rig.rightArm) {
             const laRest = rig.leftArm.userData.restRot;
             const raRest = rig.rightArm.userData.restRot;
-            const pushArmSwing = pushStroke * 0.65;
+            const pushArmSwing = pushStroke * 0.82;
+            const landSpread = Math.max(0, landWeight) * 0.68;
             rig.leftArm.rotation.x =
               laRest.x +
               armSway * 0.22 +
@@ -1431,9 +1431,9 @@ export default function AsphaltOllie({
             rig.leftArm.rotation.z =
               laRest.z +
               shoulderTwist * 0.10 +
-              airBlend * 0.92 -
+              Math.max(airBlend * 0.92, landSpread) -
               preCrouch * 0.15 -
-              carve * 0.22;
+              carve * 0.26;
             rig.rightArm.rotation.x =
               raRest.x -
               armSway * 0.22 -
@@ -1443,9 +1443,9 @@ export default function AsphaltOllie({
             rig.rightArm.rotation.z =
               raRest.z -
               shoulderTwist * 0.10 -
-              airBlend * 0.92 +
+              Math.max(airBlend * 0.92, landSpread) +
               preCrouch * 0.15 -
-              carve * 0.22;
+              carve * 0.26;
           }
         } else {
           const targetRoll = -carve * 0.28;
