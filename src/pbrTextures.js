@@ -406,3 +406,79 @@ export function createWornLineTexture(anisotropy = 4) {
   tex.needsUpdate = true;
   return tex;
 }
+
+export function createRampPBR(anisotropy = 4) {
+  const size = 256;
+  const rng = mulberry32(707);
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = size;
+  colorCanvas.height = size;
+  const ctx = colorCanvas.getContext('2d');
+  const img = ctx.createImageData(size, size);
+  const height = new Float32Array(size * size);
+  const rough = new Float32Array(size * size);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const i = y * size + x;
+      const plankIdx = Math.floor(x / 64);
+      const seam = x % 64 < 2 || y % 128 < 2;
+      const grain = Math.sin(y * 0.35 + Math.sin(x * 0.18 + plankIdx * 3.1) * 2.5) * 0.5 + 0.5;
+      const noise = rng();
+      const centerDist = Math.abs(x / size - 0.5);
+      const scuff = centerDist < 0.28 ? (0.28 - centerDist) * 0.5 : 0;
+
+      height[i] = seam ? 0.18 : 0.55 + (grain - 0.5) * 0.18 + (noise - 0.5) * 0.1;
+      rough[i] = seam ? 0.9 : 0.66 - scuff * 0.35 + (noise - 0.5) * 0.1;
+
+      const idx = i * 4;
+      const toneOffset = (plankIdx % 2 === 0 ? 8 : -6) + (grain - 0.5) * 22 + (noise - 0.5) * 14 - scuff * 35;
+      const seamDark = seam ? 0.55 : 1.0;
+      img.data[idx] = Math.max(40, Math.min(240, (194 + toneOffset) * seamDark));
+      img.data[idx + 1] = Math.max(30, Math.min(210, (132 + toneOffset * 0.8) * seamDark));
+      img.data[idx + 2] = Math.max(20, Math.min(160, (68 + toneOffset * 0.5) * seamDark));
+      img.data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+
+  // Yellow & black diagonal warning stripes near the top launch lip (y: 0..38)
+  const stripeH = 38;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, size, stripeH);
+  ctx.clip();
+  ctx.fillStyle = '#FACC15';
+  ctx.fillRect(0, 0, size, stripeH);
+  ctx.fillStyle = '#18181B';
+  for (let sx = -size; sx < size * 2; sx += 32) {
+    ctx.beginPath();
+    ctx.moveTo(sx, 0);
+    ctx.lineTo(sx + 16, 0);
+    ctx.lineTo(sx - 12, stripeH);
+    ctx.lineTo(sx - 28, stripeH);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+
+  // Dark border line under hazard strip
+  ctx.fillStyle = '#1E293B';
+  ctx.fillRect(0, stripeH, size, 4);
+
+  // Subtle screw heads along plank seams
+  ctx.fillStyle = '#475569';
+  for (let px = 16; px < size; px += 64) {
+    for (let py = 54; py < size; py += 64) {
+      ctx.beginPath();
+      ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  return {
+    map: makeTexture(colorCanvas, { isColor: true, repeat: [1, 1], anisotropy }),
+    normalMap: makeTexture(buildNormalFromHeight(height, size, 2.2), { repeat: [1, 1], anisotropy }),
+    roughnessMap: makeTexture(buildGrayscaleCanvas(rough, size), { repeat: [1, 1], anisotropy })
+  };
+}

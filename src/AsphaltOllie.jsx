@@ -31,6 +31,7 @@ import {
   createGrassPBR,
   createPalmBarkPBR,
   createPalmFrondPBR,
+  createRampPBR,
   createSandPBR,
   createWornLineTexture
 } from './pbrTextures';
@@ -214,6 +215,9 @@ export default function AsphaltOllie({
       smoothCarve: 0,
       pushTimer: 2.4,
       pushPhase: 0,
+      ollieTimer: 0,
+      landingTimer: 0,
+      wasAirborne: false,
       playerY: 0,
       playerVy: 0,
       baseSpeed: 22,
@@ -338,6 +342,15 @@ export default function AsphaltOllie({
     const palmBarkPbr = createPalmBarkPBR(Math.min(4, maxAniso));
     const palmFrondPbr = createPalmFrondPBR(Math.min(4, maxAniso));
     const wornLineTex = createWornLineTexture(Math.min(4, maxAniso));
+    const rampPbr = createRampPBR(Math.min(4, maxAniso));
+    const rampDeckMat = new THREE.MeshStandardMaterial({
+      map: rampPbr.map,
+      normalMap: rampPbr.normalMap,
+      normalScale: new THREE.Vector2(0.85, 0.85),
+      roughnessMap: rampPbr.roughnessMap,
+      roughness: 1.0,
+      metalness: 0.06
+    });
 
     const asphaltMat = applyAntiTilingVariation(
       new THREE.MeshStandardMaterial({
@@ -839,7 +852,7 @@ export default function AsphaltOllie({
               ? (Math.random() < 0.5 ? LANES_X[0] : LANES_X[1])
               : (Math.random() < 0.5 ? LANES_X[1] : LANES_X[2]);
 
-            const rampMesh = createRampMesh();
+            const rampMesh = createRampMesh(rampDeckMat);
             rampMesh.position.set(rampX, 0, Z_SPAWN);
             objectsGroup.add(rampMesh);
             g.objects.push({
@@ -945,11 +958,10 @@ export default function AsphaltOllie({
             if (obj.type === 'ramp' && !obj.hit && g.playerY < 1.1) {
               obj.hit = true;
               g.playerVy = 14.5;
+              g.ollieTimer = 0.001;
+              g.wasAirborne = true;
               g.bonusPoints += 50;
               g.shake = Math.max(g.shake || 0, 0.08);
-              if (skaterModel.ollieAction) {
-                skaterModel.ollieAction.reset().play();
-              }
               sfx.ramp(mutedRef.current);
               pushPopup('OLLIE +50!', '#FDE047');
             } else if (obj.type === 'puddle' && !obj.hit && g.playerY < 0.45) {
@@ -1020,6 +1032,11 @@ export default function AsphaltOllie({
       let carve = 0;
       let pushWeight = 0;
       let pushSweep = 0;
+      let preCrouch = 0;
+      let popWeight = 0;
+      let levelWeight = 0;
+      let tuckWeight = 0;
+      let landWeight = 0;
 
       if (g && isPlaying) {
         const vx = (px - (g.prevPlayerX ?? px)) / dt;
@@ -1029,7 +1046,24 @@ export default function AsphaltOllie({
         g.smoothCarve += (targetCarve - g.smoothCarve) * (1 - Math.exp(-9.0 * dt));
         carve = g.smoothCarve;
 
-        if (py <= 0.04 && Math.abs(carve) < 0.35 && g.pushPhase === 0) {
+        // 1. Pre-lip crouch when approaching a ramp in the same lane
+        if (py <= 0.04) {
+          for (const obj of g.objects) {
+            if (
+              obj.type === 'ramp' &&
+              !obj.hit &&
+              obj.z > -5.5 &&
+              obj.z < -1.4 &&
+              Math.abs(px - obj.x) < obj.halfW + 0.3
+            ) {
+              const dist = Math.max(0, Math.min(1, (-obj.z - 1.4) / 4.1));
+              preCrouch = Math.max(preCrouch, Math.sin((1 - dist) * Math.PI * 0.5));
+            }
+          }
+        }
+
+        // 2. Periodic back-foot push (only when cruising on ground)
+        if (py <= 0.04 && preCrouch < 0.15 && Math.abs(carve) < 0.35 && g.pushPhase === 0) {
           g.pushTimer -= dt;
           if (g.pushTimer <= 0) {
             g.pushPhase = 0.001;
@@ -1038,12 +1072,38 @@ export default function AsphaltOllie({
         }
         if (g.pushPhase > 0) {
           g.pushPhase += dt / 0.85;
-          if (g.pushPhase >= 1 || py > 0.12) {
+          if (g.pushPhase >= 1 || py > 0.12 || preCrouch > 0.25) {
             g.pushPhase = 0;
           } else {
             pushWeight = Math.sin(g.pushPhase * Math.PI);
             pushSweep = Math.sin(g.pushPhase * Math.PI * 2);
           }
+        }
+
+        // 3. Ollie phases: tail pop -> front-foot level & knee tuck
+        if (g.ollieTimer > 0) {
+          g.ollieTimer += dt;
+          const ot = g.ollieTimer;
+          if (ot < 0.18) {
+            popWeight = Math.sin((ot / 0.18) * Math.PI);
+          }
+          if (ot >= 0.12 && py > 0.05) {
+            levelWeight = Math.min(1, (ot - 0.12) / 0.22);
+            tuckWeight = Math.sin(Math.min(1, (ot - 0.08) / 0.55) * Math.PI * 0.5);
+          }
+          if (py <= 0.02 && ot > 0.25) {
+            g.ollieTimer = 0;
+          }
+        }
+
+        // 4. Landing absorption with bent knees
+        if (g.wasAirborne && py <= 0.02 && g.playerVy <= 0) {
+          g.wasAirborne = false;
+          g.landingTimer = 0.34;
+        }
+        if (g.landingTimer > 0) {
+          g.landingTimer = Math.max(0, g.landingTimer - dt);
+          landWeight = Math.sin((g.landingTimer / 0.34) * Math.PI);
         }
       }
 
@@ -1055,7 +1115,7 @@ export default function AsphaltOllie({
 
       const terrainBump =
         isPlaying && py <= 0.04 ? Math.sin(tNow * 9.5) * 0.55 + Math.sin(tNow * 15.8) * 0.45 : 0;
-      const airBlend = Math.min(1, py / 0.65);
+      const airBlend = Math.min(1, py / 0.55);
 
       skaterModel.root.position.set(px, py + terrainBump * 0.012, Z_PLAYER);
       skaterModel.shadow.position.set(px, 0.02, Z_PLAYER);
@@ -1065,7 +1125,7 @@ export default function AsphaltOllie({
       // Carving lean of whole body + slight turn yaw
       skaterModel.skater.rotation.z = -carve * 0.32;
       skaterModel.skater.rotation.y = -carve * 0.14;
-      skaterModel.skater.rotation.x = airBlend * Math.max(-0.2, Math.min(0.32, (g?.playerVy || 0) * 0.022));
+      skaterModel.skater.rotation.x = 0;
 
       const rig = skaterModel.rig;
       if (rig?.body) {
@@ -1073,56 +1133,108 @@ export default function AsphaltOllie({
         const armSway = Math.sin(swayPhase);
         const shoulderTwist = Math.cos(swayPhase);
 
-        // Board subtle tilt & carve lean + ollie pitch
+        // Board: subtle ground tilt, tail pop (+X), front-foot leveling (0 -> -0.08), & carve lean
         if (rig.board) {
           const bRest = rig.board.userData.restRot;
           rig.board.rotation.z =
             bRest.z - carve * 0.22 + (1 - airBlend) * Math.sin(tNow * 3.2) * 0.045;
+          const popPitch = popWeight * 0.58;
+          const airLevelPitch = airBlend * (0.28 * (1 - levelWeight) - 0.06 * levelWeight);
           rig.board.rotation.x =
             bRest.x +
-            (airBlend > 0.05
-              ? Math.max(-0.25, Math.min(0.46, (g?.playerVy || 0) * 0.032))
+            (airBlend > 0.05 || popWeight > 0.05
+              ? popPitch + airLevelPitch
               : terrainBump * 0.025);
         }
 
-        // Body center of gravity: dips on terrain bumps, push, and landing
+        // Body center of gravity: pre-crouch dip, air tuck lift, & landing knee absorption
         const bodyRestY = rig.body.userData.restPos.y;
         rig.body.position.y =
-          bodyRestY - Math.max(0, terrainBump) * 0.018 - pushWeight * 0.042 + airBlend * 0.09;
+          bodyRestY -
+          Math.max(0, terrainBump) * 0.018 -
+          pushWeight * 0.042 -
+          preCrouch * 0.085 -
+          landWeight * 0.08 +
+          tuckWeight * 0.12;
 
-        // Torso & shoulders gentle sway + forward lean during push + carve lean
+        // Torso & shoulders: gentle sway, crouch/push/landing forward lean, & open-arm balance
         if (rig.torso) {
           const tRest = rig.torso.userData.restRot;
-          rig.torso.rotation.x = tRest.x - pushWeight * 0.22 - Math.abs(carve) * 0.08;
+          rig.torso.rotation.x =
+            tRest.x -
+            pushWeight * 0.22 -
+            preCrouch * 0.24 -
+            landWeight * 0.22 -
+            Math.abs(carve) * 0.08;
           rig.torso.rotation.y = tRest.y + shoulderTwist * 0.075 - carve * 0.12;
           rig.torso.rotation.z = tRest.z + armSway * 0.05 - carve * 0.12;
         }
 
-        // Knees flex continuously with terrain + back foot drops to asphalt to push
+        // Front leg: crouches before lip, slides/pushes forward to level board in air, bends on landing
         if (rig.leftLeg && rig.leftKnee) {
           const lRest = rig.leftLeg.userData.restRot;
           const lkRest = rig.leftKnee.userData.restRot;
-          rig.leftLeg.rotation.x = lRest.x + terrainBump * 0.05 + pushWeight * 0.14 + airBlend * 0.35;
-          rig.leftKnee.rotation.x = lkRest.x - terrainBump * 0.09 - pushWeight * 0.2 - airBlend * 0.45;
+          rig.leftLeg.rotation.x =
+            lRest.x +
+            terrainBump * 0.05 +
+            pushWeight * 0.14 +
+            preCrouch * 0.28 +
+            landWeight * 0.26 +
+            tuckWeight * 0.45 +
+            levelWeight * 0.22;
+          rig.leftKnee.rotation.x =
+            lkRest.x -
+            terrainBump * 0.09 -
+            pushWeight * 0.2 -
+            preCrouch * 0.42 -
+            landWeight * 0.42 -
+            tuckWeight * 0.58;
         }
+
+        // Back leg: crouches, snaps tail down on pop, tucks knee up in air, bends on landing
         if (rig.rightLeg && rig.rightKnee) {
           const rRest = rig.rightLeg.userData.restRot;
           const rkRest = rig.rightKnee.userData.restRot;
           rig.rightLeg.rotation.x =
-            rRest.x + terrainBump * 0.05 - pushWeight * 0.56 + pushSweep * 0.32 + airBlend * 0.3;
+            rRest.x +
+            terrainBump * 0.05 -
+            pushWeight * 0.56 +
+            pushSweep * 0.32 +
+            preCrouch * 0.26 +
+            landWeight * 0.24 -
+            popWeight * 0.34 +
+            tuckWeight * 0.48;
           rig.rightLeg.rotation.z = rRest.z + pushWeight * 0.24;
           rig.rightKnee.rotation.x =
-            rkRest.x - terrainBump * 0.09 + pushWeight * 0.56 - airBlend * 0.42;
+            rkRest.x -
+            terrainBump * 0.09 +
+            pushWeight * 0.56 -
+            preCrouch * 0.4 -
+            landWeight * 0.4 +
+            popWeight * 0.38 -
+            tuckWeight * 0.62;
         }
 
-        // Loose balancing arms swaying continuously + counter-balance on push, carve, & ollie
+        // Arms: loose cruising sway, drop slightly on crouch, spread wide open in air, swing on landing
         if (rig.leftArm && rig.rightArm) {
           const laRest = rig.leftArm.userData.restRot;
           const raRest = rig.rightArm.userData.restRot;
-          rig.leftArm.rotation.x = laRest.x + armSway * 0.14 + pushWeight * 0.35;
-          rig.leftArm.rotation.z = laRest.z + shoulderTwist * 0.08 + airBlend * 0.58 - carve * 0.18;
-          rig.rightArm.rotation.x = raRest.x - armSway * 0.14 - pushWeight * 0.42;
-          rig.rightArm.rotation.z = raRest.z - shoulderTwist * 0.08 - airBlend * 0.58 - carve * 0.18;
+          rig.leftArm.rotation.x =
+            laRest.x + armSway * 0.14 + pushWeight * 0.35 + preCrouch * 0.22 + landWeight * 0.25;
+          rig.leftArm.rotation.z =
+            laRest.z +
+            shoulderTwist * 0.08 +
+            airBlend * 0.85 -
+            preCrouch * 0.15 -
+            carve * 0.18;
+          rig.rightArm.rotation.x =
+            raRest.x - armSway * 0.14 - pushWeight * 0.42 + preCrouch * 0.18 + landWeight * 0.22;
+          rig.rightArm.rotation.z =
+            raRest.z -
+            shoulderTwist * 0.08 -
+            airBlend * 0.85 +
+            preCrouch * 0.15 -
+            carve * 0.18;
         }
       } else {
         const targetRoll = -carve * 0.28;
@@ -1230,7 +1342,7 @@ export default function AsphaltOllie({
         im.dispose();
       }
       oceanMat.dispose();
-      for (const pbr of [asphaltPbr, sandPbr, grassPbr, palmBarkPbr, palmFrondPbr]) {
+      for (const pbr of [asphaltPbr, sandPbr, grassPbr, palmBarkPbr, palmFrondPbr, rampPbr]) {
         pbr.map.dispose();
         pbr.normalMap.dispose();
         pbr.roughnessMap.dispose();
@@ -1238,6 +1350,7 @@ export default function AsphaltOllie({
       asphaltMat.dispose();
       sandMat.dispose();
       grassMat.dispose();
+      rampDeckMat.dispose();
       palmPbrMats.palmBarkMat.dispose();
       palmPbrMats.palmFrondMat.dispose();
       composer.dispose();

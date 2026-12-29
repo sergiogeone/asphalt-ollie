@@ -274,44 +274,87 @@ export function createSkaterModel() {
   return { root, skater, board, body, torso, leftArm, rightArm, leftLeg, rightLeg, shadow };
 }
 
-export function createRampMesh() {
+export function createRampMesh(rampDeckMat = null) {
   const g = new THREE.Group();
-  const shape = new THREE.Shape();
-  shape.moveTo(0, 0);
-  shape.lineTo(3.2, 0);
-  shape.lineTo(3.2, 1.05);
-  shape.closePath();
 
-  const extrudeGeo = new THREE.ExtrudeGeometry(shape, {
-    depth: 2.1,
-    bevelEnabled: false
+  // Structural dark steel/wood wedge frame on sides & back
+  const frameMat = new THREE.MeshStandardMaterial({
+    color: 0x334155,
+    roughness: 0.72,
+    metalness: 0.25
   });
-  // Rotate so ramp slopes up toward -Z (away from camera)
-  extrudeGeo.rotateY(Math.PI / 2);
-  extrudeGeo.translate(-1.05, 0, 1.6);
+  const steelMat = new THREE.MeshStandardMaterial({
+    color: 0xcbd5e1,
+    roughness: 0.28,
+    metalness: 0.82
+  });
+  const deckMat =
+    rampDeckMat ||
+    new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.7, metalness: 0.05 });
 
-  const woodMat = new THREE.MeshLambertMaterial({ color: 0xd97706 });
-  const rampMesh = new THREE.Mesh(extrudeGeo, woodMat);
-  rampMesh.castShadow = true;
-  rampMesh.receiveShadow = true;
-  g.add(rampMesh);
+  // Side walls (curved profile)
+  const sideShape = new THREE.Shape();
+  sideShape.moveTo(0, 0);
+  sideShape.lineTo(3.2, 0);
+  sideShape.lineTo(3.2, 1.05);
+  for (let s = 8; s >= 0; s--) {
+    const t = s / 8;
+    sideShape.lineTo(t * 3.2, Math.pow(t, 1.25) * 1.05);
+  }
+  sideShape.closePath();
 
-  // Metal coping lip at top (-Z)
-  const coping = new THREE.Mesh(
-    new THREE.BoxGeometry(2.14, 0.08, 0.14),
-    new THREE.MeshLambertMaterial({ color: 0xe2e8f0 })
-  );
-  coping.position.set(0, 1.06, -1.56);
+  const sideGeo = new THREE.ExtrudeGeometry(sideShape, { depth: 0.08, bevelEnabled: false });
+  sideGeo.rotateY(Math.PI / 2);
+  sideGeo.translate(0, 0, 1.6);
+
+  const leftSide = new THREE.Mesh(sideGeo, frameMat);
+  leftSide.position.x = -1.07;
+  leftSide.castShadow = true;
+  leftSide.receiveShadow = true;
+  const rightSide = new THREE.Mesh(sideGeo, frameMat);
+  rightSide.position.x = 0.99;
+  rightSide.castShadow = true;
+  rightSide.receiveShadow = true;
+  g.add(leftSide, rightSide);
+
+  // Back wall (-Z)
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(2.14, 1.05, 0.08), frameMat);
+  backWall.position.set(0, 0.525, -1.56);
+  backWall.castShadow = true;
+  g.add(backWall);
+
+  // Curved UV-mapped sloped deck (v=1 at top launch lip -> yellow/black hazard stripes)
+  const deckGeo = new THREE.PlaneGeometry(2.06, 3.2, 1, 10);
+  const dPos = deckGeo.attributes.position;
+  for (let i = 0; i < dPos.count; i++) {
+    const x = dPos.getX(i);
+    const yPlane = dPos.getY(i); // -1.6 (bottom entry +Z) to +1.6 (top lip -Z)
+    const t = (yPlane + 1.6) / 3.2; // 0 at entry, 1 at top
+    const zWorld = 1.6 - t * 3.2;
+    const yWorld = Math.pow(t, 1.25) * 1.05 + 0.01;
+    dPos.setXYZ(i, x, yWorld, zWorld);
+  }
+  deckGeo.computeVertexNormals();
+  const deckMesh = new THREE.Mesh(deckGeo, deckMat);
+  deckMesh.castShadow = true;
+  deckMesh.receiveShadow = true;
+  g.add(deckMesh);
+
+  // Brushed steel entry plate at bottom (+Z)
+  const entryPlate = new THREE.Mesh(new THREE.BoxGeometry(2.08, 0.025, 0.24), steelMat);
+  entryPlate.position.set(0, 0.015, 1.56);
+  entryPlate.rotation.x = 0.14;
+  entryPlate.receiveShadow = true;
+  g.add(entryPlate);
+
+  // Round brushed steel coping pipe at top launch lip (-Z)
+  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.16, 12), steelMat);
+  coping.rotation.z = Math.PI / 2;
+  coping.position.set(0, 1.06, -1.58);
+  coping.castShadow = true;
   g.add(coping);
 
-  // Yellow launch chevron on slope
-  const chevron = new THREE.Mesh(
-    new THREE.BoxGeometry(0.85, 0.04, 0.9),
-    new THREE.MeshBasicMaterial({ color: 0xfef08a })
-  );
-  chevron.position.set(0, 0.52, 0.05);
-  chevron.rotation.x = 0.32;
-  g.add(chevron);
+  g.add(createContactShadow(2.4, 3.5));
 
   return g;
 }
