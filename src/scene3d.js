@@ -3,9 +3,9 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import skaterGlbUrl from './assets/models/skater.glb?url';
 import palmGlbUrl from './assets/models/palm_tree.glb?url';
 
-export const LANE_WIDTH = 2.6;
-export const LANES_X = [-LANE_WIDTH, 0, LANE_WIDTH];
-export const ROAD_HALF_W = 4.3;
+export const LANE_WIDTH = 2.2;
+export const LANES_X = [-3.3, -1.1, 1.1, 3.3];
+export const ROAD_HALF_W = 4.65;
 
 let cachedContactTex = null;
 export function createContactShadow(width = 1.6, depth = 2.2) {
@@ -310,23 +310,23 @@ export function createRampMesh(rampDeckMat = null) {
   sideGeo.translate(0, 0, 1.6);
 
   const leftSide = new THREE.Mesh(sideGeo, frameMat);
-  leftSide.position.x = -0.43;
+  leftSide.position.x = -0.37;
   leftSide.castShadow = true;
   leftSide.receiveShadow = true;
   const rightSide = new THREE.Mesh(sideGeo, frameMat);
-  rightSide.position.x = 0.37;
+  rightSide.position.x = 0.31;
   rightSide.castShadow = true;
   rightSide.receiveShadow = true;
   g.add(leftSide, rightSide);
 
   // Back wall (-Z)
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.86, 1.05, 0.08), frameMat);
+  const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.74, 1.05, 0.08), frameMat);
   backWall.position.set(0, 0.525, -1.56);
   backWall.castShadow = true;
   g.add(backWall);
 
   // Curved UV-mapped sloped deck (v=1 at top launch lip -> yellow/black hazard stripes & yellow arrows)
-  const deckGeo = new THREE.PlaneGeometry(0.80, 3.2, 1, 10);
+  const deckGeo = new THREE.PlaneGeometry(0.68, 3.2, 1, 10);
   const dPos = deckGeo.attributes.position;
   for (let i = 0; i < dPos.count; i++) {
     const x = dPos.getX(i);
@@ -343,14 +343,14 @@ export function createRampMesh(rampDeckMat = null) {
   g.add(deckMesh);
 
   // Brushed steel entry plate at bottom (+Z)
-  const entryPlate = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.025, 0.24), steelMat);
+  const entryPlate = new THREE.Mesh(new THREE.BoxGeometry(0.70, 0.025, 0.24), steelMat);
   entryPlate.position.set(0, 0.015, 1.56);
   entryPlate.rotation.x = 0.14;
   entryPlate.receiveShadow = true;
   g.add(entryPlate);
 
   // Round brushed steel coping pipe at top launch lip (-Z)
-  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.90, 12), steelMat);
+  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.78, 12), steelMat);
   coping.rotation.z = Math.PI / 2;
   coping.position.set(0, 1.06, -1.58);
   coping.castShadow = true;
@@ -364,24 +364,24 @@ export function createRampMesh(rampDeckMat = null) {
     roughness: 0.2,
     metalness: 0.1
   });
-  const lipGlow = new THREE.Mesh(new THREE.BoxGeometry(0.86, 0.055, 0.10), glowMat);
+  const lipGlow = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.055, 0.10), glowMat);
   lipGlow.position.set(0, 1.07, -1.50);
   g.add(lipGlow);
 
-  const entryGlow = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.03, 0.09), glowMat);
+  const entryGlow = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.03, 0.09), glowMat);
   entryGlow.position.set(0, 0.022, 1.56);
   g.add(entryGlow);
 
   // Glowing side-edge strips following the ramp curve
   const railGeo = new THREE.BoxGeometry(0.05, 0.05, 3.24);
-  for (const sx of [-0.40, 0.40]) {
+  for (const sx of [-0.34, 0.34]) {
     const rail = new THREE.Mesh(railGeo, glowMat);
     rail.position.set(sx, 0.54, 0);
     rail.rotation.x = 0.32;
     g.add(rail);
   }
 
-  g.add(createContactShadow(1.05, 3.5));
+  g.add(createContactShadow(0.95, 3.5));
 
   return g;
 }
@@ -548,6 +548,31 @@ export function createCarMesh(variant = 'silver') {
     g.add(glow);
   }
 
+  // Rear bumper & red taillights (-Z, visible on same-direction cars)
+  const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.20, 0.18), trimMat);
+  rearBumper.position.set(0, 0.36, -1.90);
+  g.add(rearBumper);
+
+  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+  const tailGlowMat = new THREE.SpriteMaterial({
+    map: createCarMesh._glowTex,
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.34,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  });
+  for (const tx of [-0.66, 0.66]) {
+    const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.15, 0.08), tailLightMat);
+    taillight.position.set(tx, 0.62, -1.92);
+    g.add(taillight);
+
+    const tGlow = new THREE.Sprite(tailGlowMat);
+    tGlow.scale.set(0.48, 0.48, 1);
+    tGlow.position.set(tx, 0.62, -2.0);
+    g.add(tGlow);
+  }
+
   for (const mx of [-1.04, 1.04]) {
     const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.16), bodyMat);
     mirror.position.set(mx, 0.86, 0.52);
@@ -580,9 +605,31 @@ export function createCarMesh(variant = 'silver') {
   const shadow = createContactShadow(2.1, 4.3);
   g.add(shadow);
 
-  // Occupy ~0.58 of a 2.6m lane (1.49m mirrors / 1.39m wheels) so cars pass ramps with clear margin on both sides
-  g.scale.x = 0.66;
+  // Occupy ~0.58 of a 2.2m lane (1.31m mirrors / 1.22m wheels) so cars pass ramps & guardrails with clear margin
+  g.scale.x = 0.58;
 
+  return g;
+}
+
+export function createLowObstacleMesh() {
+  const g = new THREE.Group();
+  const rimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45, metalness: 0.2 });
+  const ironMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.5, metalness: 0.65 });
+  const holeMat = new THREE.MeshBasicMaterial({ color: 0x090d16 });
+
+  const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.02, 16), holeMat);
+  hole.position.y = 0.012;
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.06, 8, 16), rimMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.y = 0.04;
+
+  // Raised cast-iron lid tilted open on one side
+  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.06, 16), ironMat);
+  lid.position.set(0.14, 0.20, 0);
+  lid.rotation.z = 0.68;
+  lid.castShadow = true;
+
+  g.add(hole, collar, lid, createContactShadow(1.15, 1.15));
   return g;
 }
 
