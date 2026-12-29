@@ -84,7 +84,7 @@ export async function loadGameModels(pbrMats = null) {
       mixer,
       cruiseAction,
       ollieAction,
-      shadow: createContactShadow(1.35, 2.25)
+      shadow: createContactShadow(0.75, 1.2)
     },
     palmTemplate
   };
