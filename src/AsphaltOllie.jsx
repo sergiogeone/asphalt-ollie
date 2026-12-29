@@ -933,13 +933,13 @@ export default function AsphaltOllie({
         }
         updatePalmInstances();
 
-        // Spawn obstacles & ramps (no lethal obstacles in first 175m; always leave at least 1 passable lane)
+        // Spawn obstacles & ramps (no lethal obstacles in first 175m; always leave at least 1 passable lane & avoid long empty gaps)
         g.spawnTimer -= dt;
         if (g.spawnTimer <= 0) {
           const safeIntro = g.distance < 175;
           const blockedLanes = new Set();
           for (const o of g.objects) {
-            if ((o.type === 'car' || o.type === 'roadwork') && o.z < -42) {
+            if ((o.type === 'car' || o.type === 'roadwork') && o.z < -68) {
               for (let li = 0; li < LANES_X.length; li++) {
                 if (Math.abs(LANES_X[li] - o.x) < o.halfW + 0.5) {
                   blockedLanes.add(li);
@@ -966,7 +966,7 @@ export default function AsphaltOllie({
                 hit: false,
                 mesh: rampMesh
               });
-              g.spawnTimer = 1.05;
+              g.spawnTimer = 0.85;
             } else {
               const puddleMesh = createPuddleMesh();
               puddleMesh.position.set(laneX, 0, Z_SPAWN);
@@ -980,12 +980,12 @@ export default function AsphaltOllie({
                 hit: false,
                 mesh: puddleMesh
               });
-              g.spawnTimer = 0.85;
+              g.spawnTimer = 0.7;
             }
           } else if (roll < 0.36 && (freeLanes.includes(0) || freeLanes.includes(2))) {
-            // 2-lane roadwork + 1-lane ramp ahead of it, only if the 3rd lane is free
-            const canLeftPair = freeLanes.includes(2); // lane 2 stays open
-            const canRightPair = freeLanes.includes(0); // lane 0 stays open
+            // 2-lane roadwork + 1-lane ramp ahead of it, always leaving the 3rd lane completely open
+            const canLeftPair = freeLanes.includes(2);
+            const canRightPair = freeLanes.includes(0);
             const leftPair =
               canLeftPair && canRightPair ? Math.random() < 0.5 : canLeftPair;
             const workX = leftPair ? -LANES_X[2] / 2 : LANES_X[2] / 2;
@@ -1007,20 +1007,20 @@ export default function AsphaltOllie({
             });
 
             const workMesh = createRoadworkMesh();
-            workMesh.position.set(workX, 0, Z_SPAWN - 18);
+            workMesh.position.set(workX, 0, Z_SPAWN - 16);
             objectsGroup.add(workMesh);
             g.objects.push({
               type: 'roadwork',
               x: workX,
-              z: Z_SPAWN - 18,
+              z: Z_SPAWN - 16,
               halfW: 2.35,
               halfD: 0.9,
               dodged: false,
               mesh: workMesh
             });
 
-            g.spawnTimer = Math.max(0.9, 1.35 - g.elapsed * 0.005);
-          } else if (roll < 0.72 && freeLanes.length >= 2) {
+            g.spawnTimer = Math.max(0.75, 1.05 - g.elapsed * 0.004);
+          } else if (roll < 0.76 && freeLanes.length >= 2) {
             // Car in a free lane, always leaving at least 1 other lane open
             const laneIdx = freeLanes[Math.floor(Math.random() * freeLanes.length)];
             const laneX = LANES_X[laneIdx];
@@ -1037,7 +1037,7 @@ export default function AsphaltOllie({
               dodged: false,
               mesh: carMesh
             });
-            g.spawnTimer = Math.max(0.48, 0.88 - g.elapsed * 0.004);
+            g.spawnTimer = Math.max(0.42, 0.72 - g.elapsed * 0.003);
           } else {
             const laneX = LANES_X[Math.floor(Math.random() * LANES_X.length)];
             const puddleMesh = createPuddleMesh();
@@ -1052,7 +1052,7 @@ export default function AsphaltOllie({
               hit: false,
               mesh: puddleMesh
             });
-            g.spawnTimer = Math.max(0.45, 0.8 - g.elapsed * 0.004);
+            g.spawnTimer = freeLanes.length < 2 ? 0.35 : Math.max(0.42, 0.68 - g.elapsed * 0.003);
           }
         }
 
@@ -1138,13 +1138,19 @@ export default function AsphaltOllie({
                 }
               } else {
                 const side = g.playerX >= obj.x ? 1 : -1;
+                const frontZ = -(obj.halfD + 0.45);
+                if (obj.z > frontZ) {
+                  obj.z = frontZ;
+                  obj.mesh.position.z = frontZ;
+                }
                 g.status = 'crashing';
+                g.speed = 0;
                 g.crashTimer = 0.8;
                 g.crashSide = side;
                 g.crashBodyPos = { x: 0, y: g.playerY, z: 0 };
-                g.crashBodyVel = { x: side * (2.6 + Math.random() * 1.2), y: 5.2, z: -5.8 };
+                g.crashBodyVel = { x: side * (3.0 + Math.random() * 1.2), y: 5.0, z: 3.2 };
                 g.crashBoardPos = { x: 0, y: g.playerY, z: 0 };
-                g.crashBoardVel = { x: -side * (3.0 + Math.random() * 1.4), y: 2.2, z: -11.5 };
+                g.crashBoardVel = { x: -side * (4.0 + Math.random() * 1.4), y: 1.8, z: 2.4 };
                 g.shake = 0.32;
                 sfx.crash(mutedRef.current);
                 break;
@@ -1168,7 +1174,7 @@ export default function AsphaltOllie({
         }
       } else if (g && g.status === 'crashing') {
         g.crashTimer = Math.max(0, g.crashTimer - dt);
-        g.speed *= Math.pow(0.06, dt);
+        g.speed = 0;
 
         // Thrown character physics
         g.crashBodyPos.x += g.crashBodyVel.x * dt;
