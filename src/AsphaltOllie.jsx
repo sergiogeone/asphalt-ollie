@@ -251,11 +251,20 @@ export default function AsphaltOllie({
     if (!g || g.status !== 'playing' || modalOpenRef.current) return;
     const nextLane = Math.max(0, Math.min(3, g.lane + dir));
     if (nextLane !== g.lane) {
+      const crossingMedian = (g.lane === 1 && nextLane === 2) || (g.lane === 2 && nextLane === 1);
+      if (crossingMedian && g.hasMedianCurb && g.playerY < 0.28) {
+        g.playerVx = -dir * 4.2;
+        g.slowTimer = Math.max(g.slowTimer, 0.45);
+        g.shake = Math.max(g.shake || 0, 0.14);
+        sfx.puddle(mutedRef.current);
+        pushPopup('¡BORDILLO!', '#FACC15');
+        return;
+      }
       g.lane = nextLane;
       g.targetX = LANES_X[nextLane];
       g.steerDir = dir;
     }
-  }, []);
+  }, [pushPopup]);
 
   const triggerManualOllie = useCallback(() => {
     const g = gameRef.current;
@@ -644,21 +653,46 @@ export default function AsphaltOllie({
       scene.add(rail);
     }
 
-    // Double continuous yellow center line separating oncoming (left 2) from same-direction (right 2)
-    const centerLineGeo = new THREE.PlaneGeometry(0.11, 136);
-    centerLineGeo.rotateX(-Math.PI / 2);
-    const centerLineMat = new THREE.MeshStandardMaterial({
-      color: 0xfacc15,
-      roughness: 0.72,
-      metalness: 0.02,
+    // Narrow median with continuous low curb (x=0) interrupted by marked crossing gaps every 66m
+    const SEGMENT_COUNT = 22;
+    const SEGMENT_SPACING = 6.0;
+    const isMedianGap = (idx) => idx % 11 === 4 || idx % 11 === 5; // 12m gap every 66m
+
+    const medianCurbGeo = new THREE.BoxGeometry(0.28, 0.24, 5.92);
+    const medianCurbMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.6, metalness: 0.1 });
+    const medianTopGeo = new THREE.BoxGeometry(0.22, 0.04, 5.92);
+    const medianTopMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.55, metalness: 0.05 });
+
+    const medianCurbInstanced = new THREE.InstancedMesh(medianCurbGeo, medianCurbMat, SEGMENT_COUNT);
+    const medianTopInstanced = new THREE.InstancedMesh(medianTopGeo, medianTopMat, SEGMENT_COUNT);
+    medianCurbInstanced.castShadow = true;
+    medianCurbInstanced.receiveShadow = true;
+    scene.add(medianCurbInstanced, medianTopInstanced);
+
+    // High-visibility floor stripes in median gaps so players spot crossings from afar
+    const gapCanvas = document.createElement('canvas');
+    gapCanvas.width = 64;
+    gapCanvas.height = 128;
+    const gctx = gapCanvas.getContext('2d');
+    gctx.clearRect(0, 0, 64, 128);
+    gctx.fillStyle = 'rgba(56, 189, 248, 0.85)';
+    for (let gy = 8; gy < 120; gy += 28) {
+      gctx.fillRect(6, gy, 52, 12);
+    }
+    gctx.fillStyle = 'rgba(250, 204, 21, 0.9)';
+    gctx.fillRect(28, 0, 8, 128);
+    const gapTex = new THREE.CanvasTexture(gapCanvas);
+    gapTex.colorSpace = THREE.SRGBColorSpace;
+    const medianGapGeo = new THREE.PlaneGeometry(0.92, 5.85);
+    medianGapGeo.rotateX(-Math.PI / 2);
+    const medianGapMat = new THREE.MeshStandardMaterial({
+      map: gapTex,
+      transparent: true,
+      roughness: 0.6,
       depthWrite: false
     });
-    for (const cx of [-0.10, 0.10]) {
-      const cl = new THREE.Mesh(centerLineGeo, centerLineMat);
-      cl.position.set(cx, 0.014, -52);
-      cl.receiveShadow = true;
-      scene.add(cl);
-    }
+    const medianGapInstanced = new THREE.InstancedMesh(medianGapGeo, medianGapMat, SEGMENT_COUNT);
+    scene.add(medianGapInstanced);
 
     // Painted asphalt direction arrows per lane (left 2 pointing +Z oncoming, right 2 pointing -Z forward)
     const arrowCanvas = document.createElement('canvas');
@@ -700,8 +734,6 @@ export default function AsphaltOllie({
       depthWrite: false
     });
 
-    const SEGMENT_COUNT = 22;
-    const SEGMENT_SPACING = 6.0;
     const dashInstanced = new THREE.InstancedMesh(dashGeo, dashMat, SEGMENT_COUNT * 2);
     dashInstanced.receiveShadow = true;
     scene.add(dashInstanced);
@@ -738,6 +770,23 @@ export default function AsphaltOllie({
       let wIdx = 0;
       for (let i = 0; i < SEGMENT_COUNT; i++) {
         const z = roadSegZ[i];
+        const gap = isMedianGap(i);
+        // Median curb or crossing gap floor stripe
+        dummyObj.position.set(0, 0.12, z);
+        dummyObj.rotation.set(0, 0, 0);
+        dummyObj.scale.set(gap ? 0 : 1, gap ? 0 : 1, gap ? 0 : 1);
+        dummyObj.updateMatrix();
+        medianCurbInstanced.setMatrixAt(i, dummyObj.matrix);
+
+        dummyObj.position.set(0, 0.25, z);
+        dummyObj.updateMatrix();
+        medianTopInstanced.setMatrixAt(i, dummyObj.matrix);
+
+        dummyObj.position.set(0, 0.015, z);
+        dummyObj.scale.set(gap ? 1 : 0, gap ? 1 : 0, gap ? 1 : 0);
+        dummyObj.updateMatrix();
+        medianGapInstanced.setMatrixAt(i, dummyObj.matrix);
+
         for (const lx of [-LANE_WIDTH, LANE_WIDTH]) {
           dummyObj.position.set(lx, 0.014, z);
           dummyObj.rotation.set(0, 0, 0);
@@ -763,6 +812,9 @@ export default function AsphaltOllie({
           else curbWhiteInstanced.setMatrixAt(wIdx++, dummyObj.matrix);
         }
       }
+      medianCurbInstanced.instanceMatrix.needsUpdate = true;
+      medianTopInstanced.instanceMatrix.needsUpdate = true;
+      medianGapInstanced.instanceMatrix.needsUpdate = true;
       dashInstanced.instanceMatrix.needsUpdate = true;
       arrowInstanced.instanceMatrix.needsUpdate = true;
       curbRedInstanced.instanceMatrix.needsUpdate = true;
@@ -972,12 +1024,17 @@ export default function AsphaltOllie({
           pbr.normalMap.offset.y = pbr.map.offset.y;
           pbr.roughnessMap.offset.y = pbr.map.offset.y;
         }
+        let curbAtZero = true;
         for (let i = 0; i < SEGMENT_COUNT; i++) {
           roadSegZ[i] += scrollDz;
           if (roadSegZ[i] > 12) {
             roadSegZ[i] -= SEGMENT_COUNT * SEGMENT_SPACING;
           }
+          if (Math.abs(roadSegZ[i]) <= SEGMENT_SPACING * 0.52) {
+            curbAtZero = !isMedianGap(i);
+          }
         }
+        g.hasMedianCurb = curbAtZero;
         updateRoadInstances();
 
         for (const sc of sceneryPool) {
@@ -1032,7 +1089,6 @@ export default function AsphaltOllie({
         const density = Math.min(1, g.elapsed / 50);
         g.spawnTimer -= dt;
         if (g.spawnTimer <= 0) {
-          const RAMP_LANES_X = [-LANE_WIDTH, LANE_WIDTH]; // -2.2, +2.2
           const blockedOncoming = new Set();
           const blockedSame = new Set();
           let sameNearSpawn = false;
@@ -1067,7 +1123,13 @@ export default function AsphaltOllie({
           const roll = Math.random();
 
           if (roll < 0.14) {
-            const rampX = RAMP_LANES_X[Math.random() < 0.5 ? 0 : 1];
+            // Narrow ramp centered in an open lane so lane-snapped skater can ride it squarely
+            const openAll = [...freeOncoming, ...freeSame];
+            const laneIdx =
+              openAll.length > 0
+                ? openAll[Math.floor(Math.random() * openAll.length)]
+                : Math.floor(Math.random() * 4);
+            const rampX = LANES_X[laneIdx];
             const rampMesh = createRampMesh(rampDeckMat);
             rampMesh.position.set(rampX, 0, Z_SPAWN);
             objectsGroup.add(rampMesh);
@@ -1075,7 +1137,7 @@ export default function AsphaltOllie({
               type: 'ramp',
               x: rampX,
               z: Z_SPAWN,
-              halfW: 0.38,
+              halfW: 0.45,
               halfD: 1.6,
               hit: false,
               mesh: rampMesh
@@ -1212,8 +1274,11 @@ export default function AsphaltOllie({
           const hitZ = Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.52;
           const hitX = Math.abs(g.playerX - obj.x) < obj.halfW + 0.24;
 
-          // Near-miss bonus (+150 with consecutive multiplier x2, x3...) for passing close to oncoming cars
+          // Near-miss bonus (+150 with consecutive multiplier x2, x3...) ONLY when riding centered in a lane
+          const centeredInLane =
+            Math.abs(g.playerX - LANES_X[g.lane]) < 0.35 && Math.abs(g.playerX) > 0.7;
           if (
+            centeredInLane &&
             obj.type === 'car' &&
             obj.dir === 'oncoming' &&
             !obj.nearMissAwarded &&
@@ -1692,8 +1757,16 @@ export default function AsphaltOllie({
       cancelAnimationFrame(rafId);
       envRT.dispose();
       wornLineTex.dispose();
-      centerLineGeo.dispose();
-      centerLineMat.dispose();
+      medianCurbGeo.dispose();
+      medianCurbMat.dispose();
+      medianCurbInstanced.dispose();
+      medianTopGeo.dispose();
+      medianTopMat.dispose();
+      medianTopInstanced.dispose();
+      gapTex.dispose();
+      medianGapGeo.dispose();
+      medianGapMat.dispose();
+      medianGapInstanced.dispose();
       arrowTex.dispose();
       arrowGeo.dispose();
       arrowMat.dispose();
@@ -1743,24 +1816,21 @@ export default function AsphaltOllie({
     dragRef.current.lastX = e.clientX;
     dragRef.current.lastY = e.clientY;
     dragRef.current.ollied = false;
+    dragRef.current.swiped = false;
   };
 
   const handlePointerMove = (e) => {
     if (!dragRef.current.active || !gameRef.current || gameRef.current.status !== 'playing') return;
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect || rect.width <= 0) return;
     const dx = e.clientX - dragRef.current.lastX;
     const dy = e.clientY - (dragRef.current.lastY ?? e.clientY);
-    dragRef.current.lastX = e.clientX;
     if (dy < -36 && !dragRef.current.ollied) {
       dragRef.current.ollied = true;
       triggerManualOllie();
     }
-    const deltaWorld = (dx / rect.width) * 10.4;
-    const nextX = Math.max(-3.9, Math.min(3.9, gameRef.current.targetX + deltaWorld));
-    gameRef.current.targetX = nextX;
-    gameRef.current.lane = nextX < -2.2 ? 0 : nextX < 0 ? 1 : nextX < 2.2 ? 2 : 3;
-    gameRef.current.steerDir = dx < -1 ? -1 : dx > 1 ? 1 : 0;
+    if (!dragRef.current.swiped && Math.abs(dx) > 22) {
+      dragRef.current.swiped = true;
+      shiftLane(dx > 0 ? 1 : -1);
+    }
   };
 
   const handlePointerUp = () => {
