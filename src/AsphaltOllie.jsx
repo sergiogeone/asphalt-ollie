@@ -178,7 +178,7 @@ export default function AsphaltOllie({
   modalOpenRef.current = modalOpen;
 
   const [uiState, setUiState] = useState('idle');
-  const [hud, setHud] = useState({ distance: 0, score: 0, speedKmh: 30, slowed: false });
+  const [hud, setHud] = useState({ distance: 0, score: 0, speedKmh: 30, slowed: false, slipRatio: 0 });
   const [popups, setPopups] = useState([]);
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
@@ -237,19 +237,20 @@ export default function AsphaltOllie({
       baseSpeed: 20,
       speed: 14,
       slowTimer: 0,
+      slipTimer: 0,
       spawnTimer: 0.35,
       objects: [],
       particles: [],
       lastSameLane: 2
     };
-    setHud({ distance: 0, score: 0, speedKmh: 30, slowed: false });
+    setHud({ distance: 0, score: 0, speedKmh: 30, slowed: false, slipRatio: 0 });
     setPopups([]);
     setUiState('playing');
   }, []);
 
   const shiftLane = useCallback((dir) => {
     const g = gameRef.current;
-    if (!g || g.status !== 'playing' || modalOpenRef.current) return;
+    if (!g || g.status !== 'playing' || modalOpenRef.current || g.slipTimer > 0) return;
     const nextLane = Math.max(0, Math.min(3, g.lane + dir));
     if (nextLane !== g.lane) {
       const crossingMedian = (g.lane === 1 && nextLane === 2) || (g.lane === 2 && nextLane === 1);
@@ -269,7 +270,7 @@ export default function AsphaltOllie({
 
   const triggerManualOllie = useCallback(() => {
     const g = gameRef.current;
-    if (!g || g.status !== 'playing' || modalOpenRef.current) return;
+    if (!g || g.status !== 'playing' || modalOpenRef.current || g.slipTimer > 0) return;
     if (g.playerY <= 0.04 && g.playerVy <= 0.1) {
       g.playerVy = 8.4; // ~1.26m peak: clears puddles & low barriers, not tall cars
       g.ollieTimer = 0.001;
@@ -1002,13 +1003,16 @@ export default function AsphaltOllie({
         const speedProgress = Math.min(1, g.distance / 1750);
         g.baseSpeed = 19 + (46 - 19) * (1 - Math.pow(1 - speedProgress, 1.25));
         let targetSpeed = g.baseSpeed;
+        if (g.slipTimer > 0) {
+          g.slipTimer = Math.max(0, g.slipTimer - dt);
+        }
         if (g.slowTimer > 0) {
           g.slowTimer = Math.max(0, g.slowTimer - dt);
           targetSpeed = g.baseSpeed * 0.54;
           g.wasSlowed = true;
         } else if (g.wasSlowed) {
           g.wasSlowed = false;
-          // Trigger push to accelerate back up after puddle slowdown
+          // Trigger push to accelerate back up after curb slowdown
           if (g.playerY <= 0.04 && g.pushPhase === 0) g.pushPhase = 0.001;
         }
         // Trigger push only when accelerating noticeably as baseSpeed climbs
@@ -1025,13 +1029,15 @@ export default function AsphaltOllie({
         g.score = Math.floor(g.distance) + g.bonusPoints;
 
         hudTimer += dt;
-        if (hudTimer >= 0.08) {
+        const hudInterval = g.slipTimer > 0 ? 0.03 : 0.08;
+        if (hudTimer >= hudInterval) {
           hudTimer = 0;
           setHud({
             distance: Math.floor(g.distance),
             score: g.score,
             speedKmh: Math.round(g.speed * 1.6),
-            slowed: g.slowTimer > 0
+            slowed: g.slowTimer > 0,
+            slipRatio: g.slipTimer > 0 ? g.slipTimer / 0.8 : 0
           });
         }
 
@@ -1131,6 +1137,7 @@ export default function AsphaltOllie({
         if (g.spawnTimer <= 0) {
           const blockedOncoming = new Set();
           const blockedSame = new Set();
+          const puddleLanesNearSpawn = new Set();
           let sameNearSpawn = false;
           let oncomingNearSpawn = false;
           let rampLandingClear = true;
@@ -1152,6 +1159,11 @@ export default function AsphaltOllie({
                 if (o.dir === 'oncoming') oncomingNearSpawn = true;
               }
             }
+            if (o.type === 'puddle' && Math.abs(o.z - spawnZ) < 18) {
+              for (let li = 0; li < LANES_X.length; li++) {
+                if (Math.abs(LANES_X[li] - o.x) < 0.8) puddleLanesNearSpawn.add(li);
+              }
+            }
             if (o.type === 'ramp' && o.z > spawnZ + 12 && o.z < spawnZ + 54) {
               rampLandingClear = false;
             }
@@ -1160,6 +1172,9 @@ export default function AsphaltOllie({
           const freeOncoming = [0, 1].filter((li) => !blockedOncoming.has(li));
           const freeSame = [2, 3].filter((li) => !blockedSame.has(li));
           const totalFree = freeOncoming.length + freeSame.length;
+          const nearMedianGap = roadSegZ.some(
+            (sz, idx) => isMedianGap(idx) && sz > spawnZ - 16 && sz < spawnZ + 10
+          );
           const roll = Math.random();
 
           if (roll < 0.13) {
@@ -1205,20 +1220,28 @@ export default function AsphaltOllie({
             });
             g.spawnTimer = 0.56 - density * 0.20;
           } else if (roll < 0.33) {
-            const laneX = LANES_X[Math.floor(Math.random() * 4)];
-            const puddleMesh = createPuddleMesh();
-            puddleMesh.position.set(laneX, 0, spawnZ);
-            objectsGroup.add(puddleMesh);
-            g.objects.push({
-              type: 'puddle',
-              x: laneX,
-              z: spawnZ,
-              halfW: 0.95,
-              halfD: 0.95,
-              hit: false,
-              mesh: puddleMesh
-            });
-            g.spawnTimer = 0.52 - density * 0.18;
+            const eligiblePuddleLanes = [...freeOncoming, ...freeSame].filter(
+              (li) => !puddleLanesNearSpawn.has(li) && !(nearMedianGap && (li === 1 || li === 2))
+            );
+            if (eligiblePuddleLanes.length >= 2 && puddleLanesNearSpawn.size < 2) {
+              const laneX =
+                LANES_X[eligiblePuddleLanes[Math.floor(Math.random() * eligiblePuddleLanes.length)]];
+              const puddleMesh = createPuddleMesh();
+              puddleMesh.position.set(laneX, 0, spawnZ);
+              objectsGroup.add(puddleMesh);
+              g.objects.push({
+                type: 'puddle',
+                x: laneX,
+                z: spawnZ,
+                halfW: 0.95,
+                halfD: 0.95,
+                hit: false,
+                mesh: puddleMesh
+              });
+              g.spawnTimer = 0.52 - density * 0.18;
+            } else {
+              g.spawnTimer = 0.16;
+            }
           } else if (rampLandingClear && totalFree >= 2) {
             // Right lanes get progressively denser early so camping right always crashes before 800m
             const sameChance = 0.56 + rightPressure * 0.10;
@@ -1354,13 +1377,11 @@ export default function AsphaltOllie({
               g.shake = Math.max(g.shake || 0, 0.08);
               sfx.ramp(mutedRef.current);
               pushPopup('OLLIE +50!', '#FDE047');
-            } else if (obj.type === 'puddle' && !obj.hit && g.playerY < 0.45) {
+            } else if (obj.type === 'puddle' && !obj.hit && g.playerY < 0.30) {
               obj.hit = true;
-              g.slowTimer = 1.6;
-              if (g.playerY <= 0.08 && g.pushPhase === 0) g.pushPhase = 0.001;
+              g.slipTimer = 0.8;
               g.shake = Math.max(g.shake || 0, 0.11);
               sfx.puddle(mutedRef.current);
-              pushPopup('¡CHARCO!', '#38BDF8');
               for (let p = 0; p < 14; p++) {
                 const pm = new THREE.Sprite(particleMat);
                 const sSize = 0.22 + Math.random() * 0.14;
@@ -1449,7 +1470,7 @@ export default function AsphaltOllie({
 
         if (g.crashTimer <= 0) {
           g.status = 'gameover';
-          setHud({ distance: Math.floor(g.distance), score: g.score, speedKmh: 0, slowed: false });
+          setHud({ distance: Math.floor(g.distance), score: g.score, speedKmh: 0, slowed: false, slipRatio: 0 });
           setUiState('gameover');
           if (onGameOverRef.current) {
             onGameOverRef.current(g.score);
@@ -1597,13 +1618,16 @@ export default function AsphaltOllie({
           skaterModel.shadow.material.opacity = Math.max(0.18, 0.85 - py * 0.28);
         }
 
-        // Unified carving lean + ollie pitch of board & body together (keeps both feet locked on board)
+        // Unified carving lean + ollie pitch + puddle slip wobble
+        const slipBlend = isPlaying && g?.slipTimer > 0 ? Math.min(1, g.slipTimer / 0.15) : 0;
+        const slipYaw = slipBlend * Math.sin(tNow * 22) * 0.48;
+        const slipRoll = slipBlend * Math.cos(tNow * 16) * 0.18;
         const olliePitch =
           airBlend > 0.04 || popWeight > 0.04
             ? popWeight * 0.24 + airBlend * (0.16 * (1 - levelWeight) - 0.05 * levelWeight)
             : 0;
-        skaterModel.skater.rotation.z = -carve * 0.44;
-        skaterModel.skater.rotation.y = -carve * 0.28;
+        skaterModel.skater.rotation.z = -carve * 0.44 + slipRoll;
+        skaterModel.skater.rotation.y = -carve * 0.28 + slipYaw;
         skaterModel.skater.rotation.x = olliePitch;
 
         if (rig?.body) {
@@ -1615,7 +1639,11 @@ export default function AsphaltOllie({
             const bRestPos = rig.board.userData.restPos;
             const bRestRot = rig.board.userData.restRot;
             rig.board.position.set(bRestPos.x, bRestPos.y + tuckWeight * 0.12, bRestPos.z);
-            rig.board.rotation.set(bRestRot.x + popWeight * 0.12, bRestRot.y, bRestRot.z);
+            rig.board.rotation.set(
+              bRestRot.x + popWeight * 0.12,
+              bRestRot.y + slipYaw * 0.65,
+              bRestRot.z
+            );
           }
 
           // Foot-locked knee flexion: cruise pump + carve compression + crouch + deep landing rebound
@@ -1682,6 +1710,7 @@ export default function AsphaltOllie({
           // - Cruising: close to body, small symmetric swing (never crossing behind back)
           // - Pushing: symmetric swing opposite to pushing leg
           // - Carving: outward balance opening with counterweight opposite to turn direction
+          // - Slipping: wide balance arms waving asymmetrically
           // - Landing: arms dip & absorb impact alongside knee flex
           // - Air (ramp/ollie): clean outward T-pose
           if (rig.leftArm && rig.rightArm) {
@@ -1695,6 +1724,8 @@ export default function AsphaltOllie({
             const leftCounterZ = carveAbs * 0.24 + Math.max(0, carve) * (1 - airBlend) * 0.32;
             const rightCounterZ = carveAbs * 0.24 + Math.max(0, -carve) * (1 - airBlend) * 0.32;
             const airOpenZ = airBlend * 0.96;
+            const slipArmLeftZ = slipBlend * (0.78 + Math.sin(tNow * 22) * 0.22);
+            const slipArmRightZ = slipBlend * (0.78 - Math.sin(tNow * 22) * 0.22);
 
             // LeftArm (-X side): negative rotation.z opens arm OUTWARD
             rig.leftArm.rotation.x =
@@ -1704,7 +1735,9 @@ export default function AsphaltOllie({
               preCrouch * 0.20 +
               landAbsorbX;
             rig.leftArm.rotation.z =
-              laRest.z - Math.max(airOpenZ, landAbsorbZ, leftCounterZ) + preCrouch * 0.06;
+              laRest.z -
+              Math.max(airOpenZ, landAbsorbZ, leftCounterZ, slipArmLeftZ) +
+              preCrouch * 0.06;
 
             // RightArm (+X side): positive rotation.z opens arm OUTWARD
             rig.rightArm.rotation.x =
@@ -1714,7 +1747,9 @@ export default function AsphaltOllie({
               preCrouch * 0.20 +
               landAbsorbX;
             rig.rightArm.rotation.z =
-              raRest.z + Math.max(airOpenZ, landAbsorbZ, rightCounterZ) - preCrouch * 0.06;
+              raRest.z +
+              Math.max(airOpenZ, landAbsorbZ, rightCounterZ, slipArmRightZ) -
+              preCrouch * 0.06;
           }
         } else {
           const targetRoll = -carve * 0.28;
@@ -1941,6 +1976,21 @@ export default function AsphaltOllie({
                 {hud.score} PTS
               </div>
             </div>
+
+            {/* Puddle slip indicator with countdown bar */}
+            {hud.slipRatio > 0 && (
+              <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 bg-sky-950/90 border border-sky-400/70 px-4 py-1.5 rounded-xl shadow-lg">
+                <span className="font-mono text-xs font-black tracking-wider text-sky-300">
+                  ¡PATINANDO!
+                </span>
+                <div className="w-28 h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-sky-400 transition-none"
+                    style={{ width: `${Math.round(hud.slipRatio * 100)}%` }}
+                  />
+                </div>
+              </div>
+            )}
 
             {/* Floating score popups */}
             <div className="pointer-events-none absolute inset-x-0 top-1/3 z-10 flex flex-col items-center gap-1">

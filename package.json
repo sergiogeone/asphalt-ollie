@@ -1,6 +1,6 @@
 {
   "name": "asphalt-ollie",
-  "version": "1.3.3",
+  "version": "1.3.4",
   "description": "16-bit OutRun-style coastal skateboarding game for geone.dev",
   "type": "module",
   "main": "src/index.js",
