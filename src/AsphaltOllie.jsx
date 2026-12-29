@@ -179,7 +179,7 @@ export default function AsphaltOllie({
   modalOpenRef.current = modalOpen;
 
   const [uiState, setUiState] = useState('idle');
-  const [hud, setHud] = useState({ distance: 0, score: 0, speedKmh: 30, slowed: false, slipRatio: 0 });
+  const [hud, setHud] = useState({ distance: 0, score: 0, speedKmh: 30, slowed: false, slipRatio: 0, laneChanges: 0, signaling: 0 });
   const [popups, setPopups] = useState([]);
   const [muted, setMuted] = useState(false);
   const mutedRef = useRef(false);
@@ -216,6 +216,8 @@ export default function AsphaltOllie({
       truckCooldown: 6.0,
       onTruck: null,
       truckDistPoints: 0,
+      carsSinceLaneChange: 0,
+      laneChanges: 0,
       starterSpawned: false,
       score: 0,
       lane: 2,
@@ -248,7 +250,7 @@ export default function AsphaltOllie({
       particles: [],
       lastSameLane: 2
     };
-    setHud({ distance: 0, score: 0, speedKmh: 30, slowed: false, slipRatio: 0 });
+    setHud({ distance: 0, score: 0, speedKmh: 30, slowed: false, slipRatio: 0, laneChanges: 0, signaling: 0 });
     setPopups([]);
     setUiState('playing');
   }, []);
@@ -999,6 +1001,9 @@ export default function AsphaltOllie({
     let hudTimer = 0;
 
     const loop = (now) => {
+      if (disposed) return;
+      rafId = requestAnimationFrame(loop);
+      try {
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
       const g = gameRef.current;
@@ -1051,7 +1056,11 @@ export default function AsphaltOllie({
             score: g.score,
             speedKmh: Math.round(g.speed * 1.6),
             slowed: g.slowTimer > 0,
-            slipRatio: g.slipTimer > 0 ? g.slipTimer / 0.8 : 0
+            slipRatio: g.slipTimer > 0 ? g.slipTimer / 0.8 : 0,
+            laneChanges: g.laneChanges,
+            signaling: g.objects.filter(
+              (o) => o.signalStarted && !o.changeDone && o.laneChange && o.z > -54 && o.z < -8
+            ).length
           });
         }
 
@@ -1378,8 +1387,12 @@ export default function AsphaltOllie({
               carMesh.position.set(laneX, 0, spawnZ);
               carMesh.rotation.y = Math.PI;
               objectsGroup.add(carMesh);
+              const changeChance = 0.35 + density * 0.12;
               const canLaneChange =
-                g.distance > 120 && !truckInPlay && freeSame.length === 2 && Math.random() < 0.28;
+                g.distance > 25 && (g.carsSinceLaneChange >= 2 || Math.random() < changeChance);
+              if (g.distance > 25) {
+                g.carsSinceLaneChange = canLaneChange ? 0 : g.carsSinceLaneChange + 1;
+              }
               const targetIdx = laneIdx === 2 ? 3 : 2;
               g.objects.push({
                 type: 'car',
@@ -1390,9 +1403,13 @@ export default function AsphaltOllie({
                 halfD: 1.85,
                 dodged: false,
                 laneChange: canLaneChange,
+                targetLaneIdx: targetIdx,
                 signalDir: canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0,
                 targetLaneX: canLaneChange ? LANES_X[targetIdx] : laneX,
+                signalStarted: false,
+                signalElapsed: 0,
                 changeTriggered: false,
+                changeDone: false,
                 mesh: carMesh
               });
               g.spawnTimer = Math.max(0.28, 0.68 - rightPressure * 0.22 - density * 0.18);
@@ -1403,6 +1420,13 @@ export default function AsphaltOllie({
               const carMesh = createCarMesh(variant);
               carMesh.position.set(laneX, 0, spawnZ);
               objectsGroup.add(carMesh);
+              const changeChance = 0.30 + density * 0.12;
+              const canLaneChange =
+                g.distance > 40 && (g.carsSinceLaneChange >= 2 || Math.random() < changeChance);
+              if (g.distance > 25) {
+                g.carsSinceLaneChange = canLaneChange ? 0 : g.carsSinceLaneChange + 1;
+              }
+              const targetIdx = laneIdx === 0 ? 1 : 0;
               g.objects.push({
                 type: 'car',
                 dir: 'oncoming',
@@ -1411,6 +1435,14 @@ export default function AsphaltOllie({
                 halfW: 0.64,
                 halfD: 1.85,
                 dodged: false,
+                laneChange: canLaneChange,
+                targetLaneIdx: targetIdx,
+                signalDir: canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0,
+                targetLaneX: canLaneChange ? LANES_X[targetIdx] : laneX,
+                signalStarted: false,
+                signalElapsed: 0,
+                changeTriggered: false,
+                changeDone: false,
                 mesh: carMesh
               });
               g.spawnTimer = Math.max(0.32, 0.82 - density * 0.42);
@@ -1446,25 +1478,72 @@ export default function AsphaltOllie({
           obj.z += objSpeed * dt;
           obj.mesh.position.z = obj.z;
 
-          // Legible amber turn signals + overhead arrow for lane-changing cars
-          if (obj.type === 'car' && obj.laneChange && obj.mesh.userData?.signals) {
+          // Legible amber turn signals + overhead arrow for lane-changing cars (mid-distance, >=1s blink before move)
+          if (obj.type === 'car' && obj.laneChange && !obj.changeDone && obj.mesh.userData?.signals) {
             const sig = obj.mesh.userData.signals;
-            const activeWindow = obj.z > -92 && obj.z < -10;
-            const blinkOn = activeWindow && Math.floor(tNow * 12) % 2 === 0;
-            if (obj.z > -54 && !obj.changeTriggered) {
-              obj.changeTriggered = true;
+            const triggerZ = obj.dir === 'oncoming' ? -95 : -44;
+            const minSafeZ = obj.dir === 'oncoming' ? -55 : -20;
+            if (!obj.signalStarted && obj.z > triggerZ && obj.z < minSafeZ) {
+              const targetBlockedByVehicle = g.objects.some(
+                (other) =>
+                  other !== obj &&
+                  other.dir === obj.dir &&
+                  Math.abs(other.x - obj.targetLaneX) < 1.1 &&
+                  Math.abs(other.z - obj.z) < 4.0
+              );
+              const otherChangingSameDir = g.objects.some(
+                (other) =>
+                  other !== obj &&
+                  other.type === 'car' &&
+                  other.dir === obj.dir &&
+                  other.signalStarted &&
+                  !other.changeDone
+              );
+              const skaterUnsafe =
+                (g.slipTimer > 0 && obj.targetLaneIdx === g.lane) || obj.z > -16;
+              if (!targetBlockedByVehicle && !otherChangingSameDir && !skaterUnsafe) {
+                obj.signalStarted = true;
+                obj.signalElapsed = 0;
+              }
+            } else if (!obj.signalStarted && obj.z >= minSafeZ) {
+              obj.laneChange = false;
             }
-            if (obj.changeTriggered) {
-              obj.x += (obj.targetLaneX - obj.x) * Math.min(1, 3.8 * dt);
-              obj.mesh.position.x = obj.x;
+
+            if (obj.signalStarted) {
+              obj.signalElapsed += dt;
+              if (!obj.changeTriggered && obj.signalElapsed >= 1.02) {
+                const skaterUnsafeNow =
+                  (g.slipTimer > 0 && obj.targetLaneIdx === g.lane) || obj.z > -10;
+                if (skaterUnsafeNow) {
+                  obj.laneChange = false;
+                  obj.signalStarted = false;
+                } else {
+                  obj.changeTriggered = true;
+                }
+              }
+              if (obj.changeTriggered) {
+                const slideRate = obj.dir === 'oncoming' ? 8.0 : 5.2;
+                obj.x += (obj.targetLaneX - obj.x) * Math.min(1, slideRate * dt);
+                obj.mesh.position.x = obj.x;
+                if (Math.abs(obj.targetLaneX - obj.x) < 0.08) {
+                  obj.x = obj.targetLaneX;
+                  obj.mesh.position.x = obj.x;
+                  obj.changeDone = true;
+                  g.laneChanges += 1;
+                }
+              }
+              const activeWindow = obj.signalStarted && !obj.changeDone && obj.laneChange && obj.z < -8;
+              const blinkOn = activeWindow && (tNow * 5.0) % 1 < 0.75;
+              // Same-direction car is rotated Math.PI, oncoming is unrotated
+              const showLeftMesh = obj.dir === 'same' ? obj.signalDir > 0 : obj.signalDir < 0;
+              const showRightMesh = obj.dir === 'same' ? obj.signalDir < 0 : obj.signalDir > 0;
+              for (const m of sig.left) m.visible = blinkOn && showLeftMesh;
+              for (const m of sig.right) m.visible = blinkOn && showRightMesh;
+              sig.arrowRight.visible =
+                activeWindow && (obj.dir === 'same' ? obj.signalDir < 0 : obj.signalDir > 0);
+              sig.arrowLeft.visible =
+                activeWindow && (obj.dir === 'same' ? obj.signalDir > 0 : obj.signalDir < 0);
             }
-            // Note: same-direction car is rotated Math.PI, so local left (-X) is world right (+X)
-            const showRightWorld = obj.signalDir > 0;
-            const showLeftWorld = obj.signalDir < 0;
-            for (const m of sig.left) m.visible = blinkOn && showRightWorld;
-            for (const m of sig.right) m.visible = blinkOn && showLeftWorld;
-            sig.arrowRight.visible = activeWindow && showRightWorld;
-            sig.arrowLeft.visible = activeWindow && showLeftWorld;
           }
 
           if ((obj.type === 'car' || obj.type === 'truck_ramp') && obj.mesh.userData?.wheels) {
@@ -2039,7 +2118,9 @@ export default function AsphaltOllie({
 
       skyDome.rotation.y = -Math.PI / 2 + tNow * 0.004;
       composer.render();
-      rafId = requestAnimationFrame(loop);
+      } catch (err) {
+        console.error('AsphaltOllie loop error:', err);
+      }
     };
 
     rafId = requestAnimationFrame(loop);
@@ -2150,6 +2231,8 @@ export default function AsphaltOllie({
           ref={canvasRef}
           width={W}
           height={H}
+          data-lane-changes={hud.laneChanges}
+          data-signaling={hud.signaling}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}

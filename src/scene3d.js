@@ -644,63 +644,63 @@ export function createCarMesh(variant = 'silver') {
     createCarMesh._signalArrowTexRight = makeArrowTex(1);
   }
 
-  const amberMat = new THREE.MeshBasicMaterial({ color: 0xff8c00 });
-  const amberGlowMat = new THREE.SpriteMaterial({
-    map: createCarMesh._glowTex,
-    color: 0xff8c00,
-    transparent: true,
-    opacity: 0.92,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
-  });
+  if (!createCarMesh._amberMat) {
+    createCarMesh._amberMat = new THREE.MeshBasicMaterial({ color: 0xff6b00 });
+    createCarMesh._amberGlowMat = new THREE.SpriteMaterial({
+      map: createCarMesh._glowTex,
+      color: 0xff7b00,
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false
+    });
+    createCarMesh._arrowBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+    createCarMesh._arrowBorderMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+  }
 
   const leftSignals = [];
   const rightSignals = [];
   for (const sz of [-1.93, 1.93]) {
-    const lBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.18, 0.12), amberMat);
-    lBox.position.set(-0.88, 0.64, sz);
+    const lBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.38, 0.28), createCarMesh._amberMat);
+    lBox.position.set(-0.96, 0.68, sz);
     lBox.visible = false;
-    const lGlow = new THREE.Sprite(amberGlowMat);
-    lGlow.scale.set(1.25, 1.25, 1);
-    lGlow.position.set(-0.92, 0.64, sz + (sz > 0 ? 0.12 : -0.12));
+    const lGlow = new THREE.Sprite(createCarMesh._amberGlowMat);
+    lGlow.scale.set(1.55, 1.55, 1);
+    lGlow.position.set(-1.02, 0.68, sz + (sz > 0 ? 0.20 : -0.20));
     lGlow.visible = false;
     g.add(lBox, lGlow);
     leftSignals.push(lBox, lGlow);
 
-    const rBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.18, 0.12), amberMat);
-    rBox.position.set(0.88, 0.64, sz);
+    const rBox = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.38, 0.28), createCarMesh._amberMat);
+    rBox.position.set(0.96, 0.68, sz);
     rBox.visible = false;
-    const rGlow = new THREE.Sprite(amberGlowMat);
-    rGlow.scale.set(1.25, 1.25, 1);
-    rGlow.position.set(0.92, 0.64, sz + (sz > 0 ? 0.12 : -0.12));
+    const rGlow = new THREE.Sprite(createCarMesh._amberGlowMat);
+    rGlow.scale.set(1.55, 1.55, 1);
+    rGlow.position.set(1.02, 0.68, sz + (sz > 0 ? 0.20 : -0.20));
     rGlow.visible = false;
     g.add(rBox, rGlow);
     rightSignals.push(rBox, rGlow);
   }
 
-  const arrowLeftSprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: createCarMesh._signalArrowTexLeft,
-      transparent: true,
-      depthWrite: false
-    })
-  );
-  arrowLeftSprite.scale.set(2.05, 1.18, 1);
-  arrowLeftSprite.position.set(0, 2.05, 0);
-  arrowLeftSprite.visible = false;
-  g.add(arrowLeftSprite);
+  const make3DArrow = (dir) => {
+    const ag = new THREE.Group();
+    // Compensate for g.scale.x = 0.58 so arrow is ~2.1m wide x 1.15m tall in world space
+    ag.scale.set(1 / 0.58, 1, 1);
+    ag.position.set(0, 2.65, 0);
+    const border = new THREE.Mesh(new THREE.BoxGeometry(2.18, 1.18, 0.10), createCarMesh._arrowBorderMat);
+    const bg = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.98, 0.14), createCarMesh._arrowBgMat);
+    const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.32, 0.20), createCarMesh._amberMat);
+    shaft.position.set(-dir * 0.26, 0, 0);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.44, 0.72, 4), createCarMesh._amberMat);
+    head.rotation.z = -dir * (Math.PI / 2);
+    head.position.set(dir * 0.38, 0, 0);
+    ag.add(border, bg, shaft, head);
+    ag.visible = false;
+    return ag;
+  };
 
-  const arrowRightSprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({
-      map: createCarMesh._signalArrowTexRight,
-      transparent: true,
-      depthWrite: false
-    })
-  );
-  arrowRightSprite.scale.set(2.05, 1.18, 1);
-  arrowRightSprite.position.set(0, 2.05, 0);
-  arrowRightSprite.visible = false;
-  g.add(arrowRightSprite);
+  const arrowLeftSprite = make3DArrow(-1);
+  const arrowRightSprite = make3DArrow(1);
+  g.add(arrowLeftSprite, arrowRightSprite);
 
   g.userData.signals = {
     left: leftSignals,
