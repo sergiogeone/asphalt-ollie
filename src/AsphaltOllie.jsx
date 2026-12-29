@@ -24,6 +24,7 @@ import {
   createRoadSignMesh,
   createSkaterModel,
   createStreetlightMesh,
+  createTruckRampMesh,
   createUtilityPoleMesh,
   loadGameModels
 } from './scene3d';
@@ -211,6 +212,10 @@ export default function AsphaltOllie({
       distance: 0,
       bonusPoints: 0,
       nearMissStreak: 0,
+      nearMissTimer: 0,
+      truckCooldown: 6.0,
+      onTruck: null,
+      truckDistPoints: 0,
       starterSpawned: false,
       score: 0,
       lane: 2,
@@ -1006,6 +1011,15 @@ export default function AsphaltOllie({
         if (g.slipTimer > 0) {
           g.slipTimer = Math.max(0, g.slipTimer - dt);
         }
+        if (g.nearMissTimer > 0) {
+          g.nearMissTimer = Math.max(0, g.nearMissTimer - dt);
+          if (g.nearMissTimer <= 0) {
+            g.nearMissStreak = 0;
+          }
+        }
+        if (g.truckCooldown > 0) {
+          g.truckCooldown = Math.max(0, g.truckCooldown - dt);
+        }
         if (g.slowTimer > 0) {
           g.slowTimer = Math.max(0, g.slowTimer - dt);
           targetSpeed = g.baseSpeed * 0.54;
@@ -1047,15 +1061,84 @@ export default function AsphaltOllie({
         }
         const latAccel = (g.targetX - g.playerX) * 210 - g.playerVx * 29.0;
         g.playerVx += latAccel * dt;
-        g.playerX = Math.max(-3.9, Math.min(3.9, g.playerX + g.playerVx * dt));
+        g.playerX = Math.max(-4.35, Math.min(4.35, g.playerX + g.playerVx * dt));
 
-        // Vertical jump / gravity
+        // Out-of-bounds check: cannot ride on sand, shoulder, or side blocks
+        const OUT_LIMIT = ROAD_HALF_W - 0.55;
+        if (Math.abs(g.playerX) > OUT_LIMIT) {
+          if (g.wasAirborne && g.playerY <= 0.15) {
+            const side = g.playerX > 0 ? 1 : -1;
+            g.status = 'crashing';
+            g.speed = 0;
+            g.crashTimer = 0.8;
+            g.crashSide = side;
+            g.crashBodyPos = { x: 0, y: g.playerY, z: 0 };
+            g.crashBodyVel = { x: side * 3.2, y: 5.0, z: 3.2 };
+            g.crashBoardPos = { x: 0, y: g.playerY, z: 0 };
+            g.crashBoardVel = { x: -side * 4.0, y: 1.8, z: 2.4 };
+            g.shake = 0.32;
+            sfx.crash(mutedRef.current);
+          } else if (g.playerY <= 0.15) {
+            const side = g.playerX > 0 ? 1 : -1;
+            g.playerX = side * OUT_LIMIT;
+            g.lane = side < 0 ? 0 : 3;
+            g.targetX = LANES_X[g.lane];
+            g.playerVx = -side * 4.5;
+            g.nearMissStreak = 0;
+            g.nearMissTimer = 0;
+            g.shake = Math.max(g.shake || 0, 0.14);
+            pushPopup('¡BORDE!', '#F87171');
+          }
+        }
+
+        // Vertical jump / gravity & truck-deck riding
+        if (g.onTruck) {
+          const t = g.onTruck;
+          const overDeckX = Math.abs(g.playerX - t.x) <= 0.78;
+          const overDeckZ = t.z - 3.0 <= Z_PLAYER && t.z + 4.9 >= Z_PLAYER;
+          if (overDeckX && overDeckZ && g.playerY >= 0.05) {
+            if (t.z + 2.8 >= Z_PLAYER) {
+              // On rear ramp slope
+              const rampT = Math.max(0, Math.min(1, (t.z + 4.8 - Z_PLAYER) / 2.0));
+              const slopeY = rampT * 1.85;
+              if (g.playerY <= slopeY + 0.15) {
+                g.playerY = slopeY;
+                g.playerVy = Math.max(0, g.playerVy);
+              }
+            } else if (g.playerY <= 1.92 && g.playerVy <= 0.1) {
+              g.playerY = 1.85;
+              g.playerVy = 0;
+              g.wasAirborne = false;
+              g.truckDistPoints += g.speed * 1.6 * dt * 2.5;
+              if (g.truckDistPoints >= 10) {
+                const add = Math.floor(g.truckDistPoints);
+                g.truckDistPoints -= add;
+                g.bonusPoints += add;
+              }
+            }
+          } else if (overDeckX && t.z - 3.0 > Z_PLAYER && !t.completed) {
+            t.completed = true;
+            g.bonusPoints += 200;
+            g.onTruck = null;
+            g.playerVy = 4.2;
+            g.wasAirborne = true;
+            g.shake = Math.max(g.shake || 0, 0.12);
+            sfx.airDodge(mutedRef.current);
+            pushPopup('¡CAMIÓN COMPLETO +200!', '#4ADE80');
+          } else {
+            g.onTruck = null;
+            g.wasAirborne = true;
+          }
+        }
         if (g.playerY > 0 || g.playerVy > 0) {
-          g.playerY += g.playerVy * dt;
-          g.playerVy -= 28.0 * dt;
-          if (g.playerY <= 0) {
-            g.playerY = 0;
-            g.playerVy = 0;
+          if (!g.onTruck || g.playerVy > 0.1) {
+            g.playerY += g.playerVy * dt;
+            g.playerVy -= 28.0 * dt;
+            const floorY = g.onTruck && g.onTruck.z + 2.8 < Z_PLAYER ? 1.85 : 0;
+            if (g.playerY <= floorY) {
+              g.playerY = floorY;
+              g.playerVy = 0;
+            }
           }
         }
 
@@ -1141,9 +1224,18 @@ export default function AsphaltOllie({
           let sameNearSpawn = false;
           let oncomingNearSpawn = false;
           let rampLandingClear = true;
+          let truckInPlay = false;
+          let truckDropZoneClear = true;
 
           for (const o of g.objects) {
-            if (o.type === 'car' || o.type === 'low') {
+            if (o.type === 'truck_ramp') {
+              truckInPlay = true;
+              // Keep drop-off zone ahead of the truck (-Z side) free of cars and puddles
+              if (o.z - o.halfD > spawnZ - 8 && o.z - o.halfD < spawnZ + 32) {
+                truckDropZoneClear = false;
+              }
+            }
+            if (o.type === 'car' || o.type === 'low' || o.type === 'truck_ramp') {
               const checkZ = o.dir === 'same' ? spawnZ + 60 : spawnZ + 38;
               if (o.z < checkZ) {
                 for (let li = 0; li < LANES_X.length; li++) {
@@ -1154,7 +1246,7 @@ export default function AsphaltOllie({
                 }
               }
               // Prevent 2 cars side-by-side in the same direction OR 2 oncoming cars in parallel
-              if (o.type === 'car' && o.z < spawnZ + 26) {
+              if ((o.type === 'car' || o.type === 'truck_ramp') && o.z < spawnZ + 26) {
                 if (o.dir === 'same') sameNearSpawn = true;
                 if (o.dir === 'oncoming') oncomingNearSpawn = true;
               }
@@ -1177,7 +1269,35 @@ export default function AsphaltOllie({
           );
           const roll = Math.random();
 
-          if (roll < 0.12) {
+          if (
+            g.truckCooldown <= 0 &&
+            !truckInPlay &&
+            g.distance > 140 &&
+            rampLandingClear &&
+            !sameNearSpawn &&
+            freeSame.length >= 1 &&
+            roll < 0.08
+          ) {
+            // Special low-frequency Truck-Ramp in one of the right same-direction lanes
+            const laneIdx = freeSame[Math.floor(Math.random() * freeSame.length)];
+            const laneX = LANES_X[laneIdx];
+            const truckMesh = createTruckRampMesh();
+            truckMesh.position.set(laneX, 0, spawnZ);
+            objectsGroup.add(truckMesh);
+            g.objects.push({
+              type: 'truck_ramp',
+              dir: 'same',
+              x: laneX,
+              z: spawnZ,
+              halfW: 0.84,
+              halfD: 4.8,
+              completed: false,
+              dodged: false,
+              mesh: truckMesh
+            });
+            g.truckCooldown = 16.0;
+            g.spawnTimer = 0.85;
+          } else if (roll < 0.12) {
             // Narrow ramp centered in an open lane so lane-snapped skater can ride it squarely
             const openAll = [...freeOncoming, ...freeSame];
             const laneIdx =
@@ -1219,7 +1339,7 @@ export default function AsphaltOllie({
               mesh: lowMesh
             });
             g.spawnTimer = 0.56 - density * 0.20;
-          } else if (roll < 0.45) {
+          } else if (roll < 0.45 && truckDropZoneClear) {
             const eligiblePuddleLanes = [...freeOncoming, ...freeSame].filter(
               (li) => !puddleLanesNearSpawn.has(li) && !(nearMedianGap && (li === 1 || li === 2))
             );
@@ -1246,7 +1366,7 @@ export default function AsphaltOllie({
             // Right lanes get progressively denser early so camping right always crashes before 800m
             const sameChance = 0.56 + rightPressure * 0.10;
             const wantSame = Math.random() < sameChance;
-            if (wantSame && !sameNearSpawn && freeSame.length >= 1) {
+            if (wantSame && truckDropZoneClear && !sameNearSpawn && freeSame.length >= 1) {
               const otherSame = g.lastSameLane === 2 ? 3 : 2;
               const laneIdx = freeSame.includes(otherSame)
                 ? otherSame
@@ -1258,6 +1378,9 @@ export default function AsphaltOllie({
               carMesh.position.set(laneX, 0, spawnZ);
               carMesh.rotation.y = Math.PI;
               objectsGroup.add(carMesh);
+              const canLaneChange =
+                g.distance > 120 && !truckInPlay && freeSame.length === 2 && Math.random() < 0.28;
+              const targetIdx = laneIdx === 2 ? 3 : 2;
               g.objects.push({
                 type: 'car',
                 dir: 'same',
@@ -1266,6 +1389,10 @@ export default function AsphaltOllie({
                 halfW: 0.64,
                 halfD: 1.85,
                 dodged: false,
+                laneChange: canLaneChange,
+                signalDir: canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0,
+                targetLaneX: canLaneChange ? LANES_X[targetIdx] : laneX,
+                changeTriggered: false,
                 mesh: carMesh
               });
               g.spawnTimer = Math.max(0.28, 0.68 - rightPressure * 0.22 - density * 0.18);
@@ -1300,10 +1427,10 @@ export default function AsphaltOllie({
           const obj = g.objects[i];
           let objSpeed = g.speed;
           let wheelSpin = objSpeed;
-          if (obj.type === 'car') {
+          if (obj.type === 'car' || obj.type === 'truck_ramp') {
             if (obj.dir === 'same') {
-              // Same-direction cars accelerate in parallel so overtaking difference stays consistent
-              const overtakeDelta = 9.5 + density * 4.5;
+              // Same-direction cars & trucks accelerate in parallel so overtaking difference stays consistent
+              const overtakeDelta = obj.type === 'truck_ramp' ? 10.5 + density * 3.5 : 9.5 + density * 4.5;
               const carForwardSpeed = Math.min(
                 g.speed * 0.78,
                 Math.max(8, g.baseSpeed - overtakeDelta)
@@ -1318,7 +1445,29 @@ export default function AsphaltOllie({
           }
           obj.z += objSpeed * dt;
           obj.mesh.position.z = obj.z;
-          if (obj.type === 'car' && obj.mesh.userData?.wheels) {
+
+          // Legible amber turn signals + overhead arrow for lane-changing cars
+          if (obj.type === 'car' && obj.laneChange && obj.mesh.userData?.signals) {
+            const sig = obj.mesh.userData.signals;
+            const activeWindow = obj.z > -92 && obj.z < -10;
+            const blinkOn = activeWindow && Math.floor(tNow * 12) % 2 === 0;
+            if (obj.z > -54 && !obj.changeTriggered) {
+              obj.changeTriggered = true;
+            }
+            if (obj.changeTriggered) {
+              obj.x += (obj.targetLaneX - obj.x) * Math.min(1, 3.8 * dt);
+              obj.mesh.position.x = obj.x;
+            }
+            // Note: same-direction car is rotated Math.PI, so local left (-X) is world right (+X)
+            const showRightWorld = obj.signalDir > 0;
+            const showLeftWorld = obj.signalDir < 0;
+            for (const m of sig.left) m.visible = blinkOn && showRightWorld;
+            for (const m of sig.right) m.visible = blinkOn && showLeftWorld;
+            sig.arrowRight.visible = activeWindow && showRightWorld;
+            sig.arrowLeft.visible = activeWindow && showLeftWorld;
+          }
+
+          if ((obj.type === 'car' || obj.type === 'truck_ramp') && obj.mesh.userData?.wheels) {
             for (const w of obj.mesh.userData.wheels) {
               w.rotation.x += wheelSpin * dt * 2.4;
             }
@@ -1334,6 +1483,7 @@ export default function AsphaltOllie({
           }
 
           if (obj.z > Z_DESPAWN) {
+            if (g.onTruck === obj) g.onTruck = null;
             objectsGroup.remove(obj.mesh);
             g.objects.splice(i, 1);
             continue;
@@ -1342,20 +1492,26 @@ export default function AsphaltOllie({
           const hitZ = Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.52;
           const hitX = Math.abs(g.playerX - obj.x) < obj.halfW + 0.24;
 
-          // Near-miss bonus (+150 with consecutive multiplier x2, x3...) ONLY when riding centered in a lane
+          // Near-miss bonus (+150, multiplier capped at x5, 5s decay):
+          // ONLY on left oncoming lanes OR close right-side overtaking — never across the median!
           const centeredInLane =
             Math.abs(g.playerX - LANES_X[g.lane]) < 0.35 && Math.abs(g.playerX) > 0.7;
+          const onLeftSide = g.lane <= 1 && g.playerX < -0.5;
+          const onRightSide = g.lane >= 2 && g.playerX > 0.5;
+          const validNearMissSide =
+            (obj.dir === 'oncoming' && onLeftSide) || (obj.dir === 'same' && onRightSide);
           if (
             centeredInLane &&
+            validNearMissSide &&
             obj.type === 'car' &&
-            obj.dir === 'oncoming' &&
             !obj.nearMissAwarded &&
             !(hitZ && hitX) &&
             Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.85 &&
-            Math.abs(g.playerX - obj.x) < obj.halfW + 1.65
+            Math.abs(g.playerX - obj.x) < obj.halfW + 1.75
           ) {
             obj.nearMissAwarded = true;
-            g.nearMissStreak = (g.nearMissStreak || 0) + 1;
+            g.nearMissStreak = Math.min(5, (g.nearMissStreak || 0) + 1);
+            g.nearMissTimer = 5.0;
             const mult = g.nearMissStreak;
             const pts = 150 * mult;
             g.bonusPoints += pts;
@@ -1367,7 +1523,55 @@ export default function AsphaltOllie({
             );
           }
 
-          if (hitZ && hitX) {
+          if (obj.type === 'truck_ramp') {
+            const dxTruck = Math.abs(g.playerX - obj.x);
+            const inRearRampZ = obj.z + 2.4 <= Z_PLAYER + 0.5 && obj.z + 4.9 >= Z_PLAYER - 0.5;
+            if (inRearRampZ && dxTruck <= 0.65 && g.playerY < 2.0) {
+              const rampT = Math.max(0, Math.min(1, (obj.z + 4.8 - Z_PLAYER) / 2.0));
+              g.playerY = Math.max(g.playerY, rampT * 1.85);
+              if (g.onTruck !== obj) {
+                g.onTruck = obj;
+                g.truckDistPoints = 0;
+                sfx.ramp(mutedRef.current);
+                pushPopup('¡SOBRE EL CAMIÓN!', '#FDE047');
+              }
+            } else if (
+              g.onTruck !== obj &&
+              Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.45 &&
+              dxTruck > 0.65 &&
+              dxTruck < obj.halfW + 0.35 &&
+              g.playerY < 1.65
+            ) {
+              // Graze side of truck -> soft bounce to adjacent right lane without dying
+              const adjLane = g.lane === 2 ? 3 : 2;
+              g.lane = adjLane;
+              g.targetX = LANES_X[adjLane];
+              g.playerVx = (g.playerX >= obj.x ? 1 : -1) * 5.0;
+              g.shake = Math.max(g.shake || 0, 0.16);
+              sfx.puddle(mutedRef.current);
+              pushPopup('¡ROCE!', '#FACC15');
+            } else if (
+              g.onTruck !== obj &&
+              Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.35 &&
+              dxTruck <= 0.65 &&
+              g.playerY < 1.55
+            ) {
+              const side = g.playerX >= obj.x ? 1 : -1;
+              g.status = 'crashing';
+              g.speed = 0;
+              g.nearMissStreak = 0;
+              g.nearMissTimer = 0;
+              g.crashTimer = 0.8;
+              g.crashSide = side;
+              g.crashBodyPos = { x: 0, y: g.playerY, z: 0 };
+              g.crashBodyVel = { x: side * (3.0 + Math.random() * 1.2), y: 5.0, z: 3.2 };
+              g.crashBoardPos = { x: 0, y: g.playerY, z: 0 };
+              g.crashBoardVel = { x: -side * (4.0 + Math.random() * 1.4), y: 1.8, z: 2.4 };
+              g.shake = 0.32;
+              sfx.crash(mutedRef.current);
+              break;
+            }
+          } else if (hitZ && hitX) {
             if (obj.type === 'ramp' && !obj.hit && g.playerY < 1.1) {
               obj.hit = true;
               g.playerVy = 14.5;
@@ -1380,6 +1584,8 @@ export default function AsphaltOllie({
             } else if (obj.type === 'puddle' && !obj.hit && g.playerY < 0.30) {
               obj.hit = true;
               g.slipTimer = 0.8;
+              g.nearMissStreak = 0;
+              g.nearMissTimer = 0;
               g.shake = Math.max(g.shake || 0, 0.11);
               sfx.puddle(mutedRef.current);
               for (let p = 0; p < 14; p++) {
@@ -1415,6 +1621,8 @@ export default function AsphaltOllie({
                 }
                 g.status = 'crashing';
                 g.speed = 0;
+                g.nearMissStreak = 0;
+                g.nearMissTimer = 0;
                 g.crashTimer = 0.8;
                 g.crashSide = side;
                 g.crashBodyPos = { x: 0, y: g.playerY, z: 0 };
