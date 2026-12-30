@@ -489,29 +489,23 @@ export function createCarMesh(variant = 'silver') {
     bodyGeo.translate(-0.92, 0, 0);
 
     createCarMesh._cache = {
-      bodyRed: new THREE.MeshPhysicalMaterial({
+      bodyRed: new THREE.MeshStandardMaterial({
         color: 0xdc2626,
-        roughness: 0.24,
-        metalness: 0.35,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.14
+        roughness: 0.20,
+        metalness: 0.38
       }),
-      bodySilver: new THREE.MeshPhysicalMaterial({
+      bodySilver: new THREE.MeshStandardMaterial({
         color: 0xcbd5e1,
-        roughness: 0.24,
-        metalness: 0.35,
-        clearcoat: 0.9,
-        clearcoatRoughness: 0.14
+        roughness: 0.20,
+        metalness: 0.38
       }),
       trimRed: new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.55, metalness: 0.4 }),
       trimSilver: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.4 }),
-      glassMat: new THREE.MeshPhysicalMaterial({
+      glassMat: new THREE.MeshStandardMaterial({
         color: 0x0b1524,
-        roughness: 0.05,
+        roughness: 0.08,
         metalness: 0.85,
-        clearcoat: 1.0,
-        clearcoatRoughness: 0.05,
-        envMapIntensity: 1.6
+        envMapIntensity: 1.35
       }),
       tireMat: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 }),
       rimMat: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.85 }),
