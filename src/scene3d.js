@@ -566,6 +566,7 @@ export function createCarMesh(variant = 'silver') {
   const body = new THREE.Mesh(c.bodyGeo, bodyMat);
   body.castShadow = true;
   body.receiveShadow = true;
+  g.userData.bodyMesh = body;
   g.add(body);
 
   g.add(new THREE.Mesh(c.glassGeo, glassMat));

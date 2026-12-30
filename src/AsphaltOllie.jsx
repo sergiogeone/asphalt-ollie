@@ -984,7 +984,7 @@ export default function AsphaltOllie({
           for (const g of geos) g.dispose();
           if (!merged) continue;
           const im = new THREE.InstancedMesh(merged, mat, palmSlots.length);
-          im.castShadow = true;
+          im.castShadow = !isNarrowMobile && !flags.noShadows;
           im.receiveShadow = true;
           im.frustumCulled = false;
           scene.add(im);
@@ -996,6 +996,7 @@ export default function AsphaltOllie({
           slot.mesh = null;
         }
         updatePalmInstances();
+        renderer.compile(scene, camera);
       })
       .catch(() => {
         // Keep procedural fallback if glTF load fails
@@ -1132,6 +1133,9 @@ export default function AsphaltOllie({
       particlesGroup.visible = false;
     }
 
+    let currentDpr = mobileDpr;
+    const maxTargetDpr = isNarrowMobile ? Math.min(rawDpr, 1.25) : Math.min(rawDpr, 1.5);
+
     const perfStats = {
       frames: 0,
       stallsOver50ms: 0,
@@ -1142,15 +1146,25 @@ export default function AsphaltOllie({
       maxHudMs: 0,
       maxRenderMs: 0,
       maxRafMs: 0,
+      lastRenderMs: 0,
+      lastLogicMs: 0,
+      lastTotalMs: 0,
+      lastCompMs: 0,
       winFrames: 0,
       winMaxMs: 0,
       winMaxRafMs: 0,
+      winWorstCause: 'none',
       winLastTs: performance.now(),
+      win2sFrames: 0,
+      win2sLastTs: performance.now(),
       fps: 0,
       last1sMaxMs: 0,
       last1sMaxRafMs: 0,
+      last1sWorstCause: 'none',
       longTasks: 0,
       maxLongTaskMs: 0,
+      playLongTasks: 0,
+      maxPlayLongTaskMs: 0,
       lastSlowEvent: 'none'
     };
 
@@ -1159,10 +1173,15 @@ export default function AsphaltOllie({
       try {
         longTaskObs = new PerformanceObserver((list) => {
           const entries = list.getEntries();
+          const playingNow = gameRef.current?.status === 'playing';
           for (let i = 0; i < entries.length; i++) {
             const dur = entries[i].duration;
             perfStats.longTasks++;
             if (dur > perfStats.maxLongTaskMs) perfStats.maxLongTaskMs = dur;
+            if (playingNow) {
+              perfStats.playLongTasks++;
+              if (dur > perfStats.maxPlayLongTaskMs) perfStats.maxPlayLongTaskMs = dur;
+            }
           }
         });
         longTaskObs.observe({ entryTypes: ['longtask'] });
@@ -1398,7 +1417,7 @@ export default function AsphaltOllie({
           if (sc.position.z > 4.2) {
             sc.position.z -= SCENERY_COUNT * SCENERY_SPACING;
           }
-          const near = sc.position.z > -26;
+          const near = !isNarrowMobile && !flags.noShadows && sc.position.z > -26;
           if (sc.userData.nearShadow !== near) {
             sc.userData.nearShadow = near;
             if (!sc.userData.shadowMeshes) {
@@ -1675,6 +1694,9 @@ export default function AsphaltOllie({
           }
           obj.z += objSpeed * dt;
           obj.mesh.position.z = obj.z;
+          if (isNarrowMobile && obj.type === 'car' && obj.mesh.userData?.bodyMesh) {
+            obj.mesh.userData.bodyMesh.castShadow = !flags.noShadows && obj.z > -28;
+          }
 
           // Legible amber turn signals for lane-changing cars (zero-allocation)
           if (!flags.noLaneChanges && obj.type === 'car' && obj.laneChange && !obj.changeDone && obj.mesh.userData?.signals) {
@@ -2315,57 +2337,72 @@ export default function AsphaltOllie({
       const tEnd = performance.now();
       const frameRenderMs = tEnd - tRen0;
       const frameTotalMs = tEnd - tFrame0;
+      const frameCompMs = Math.max(0, rafDtMs - frameTotalMs);
 
       perfStats.frames++;
       perfStats.winFrames++;
+      perfStats.win2sFrames++;
+      perfStats.lastRenderMs = frameRenderMs;
+      perfStats.lastLogicMs = frameLogicMs;
+      perfStats.lastTotalMs = frameTotalMs;
+      perfStats.lastCompMs = frameCompMs;
+
       if (frameTotalMs > perfStats.winMaxMs) perfStats.winMaxMs = frameTotalMs;
-      if (rafDtMs > perfStats.winMaxRafMs) perfStats.winMaxRafMs = rafDtMs;
+      if (rafDtMs > perfStats.winMaxRafMs) {
+        perfStats.winMaxRafMs = rafDtMs;
+        perfStats.winWorstCause = frameEvent || (frameRenderMs > 25 ? 'render' : rafDtMs > 50 ? 'raf_gap' : 'ok');
+      }
       if (rafDtMs > 50 || frameTotalMs > 50) {
         perfStats.stallsOver50ms++;
-        perfStats.lastSlowEvent = frameEvent || (frameRenderMs > 35 ? 'render' : rafDtMs > 50 ? 'raf_gap' : 'cpu');
+        perfStats.lastSlowEvent = frameEvent || (frameRenderMs > 25 ? 'render' : rafDtMs > 50 ? 'raf_gap' : 'cpu');
       } else if (frameTotalMs > 35 && frameEvent) {
         perfStats.lastSlowEvent = frameEvent;
       }
-      let perfDirty = perfStats.frames === 1 || perfStats.frames % 30 === 0;
-      if (frameTotalMs > perfStats.maxFrameMs) {
-        perfStats.maxFrameMs = frameTotalMs;
-        perfDirty = true;
-      }
-      if (frameLogicMs > perfStats.maxLogicMs) {
-        perfStats.maxLogicMs = frameLogicMs;
-        perfDirty = true;
-      }
-      if (rafDtMs > perfStats.maxRafMs && perfStats.frames > 2) {
-        perfStats.maxRafMs = rafDtMs;
-        perfDirty = true;
-      }
-      if (frameLaneDecisionMs > perfStats.maxLaneDecisionMs) {
-        perfStats.maxLaneDecisionMs = frameLaneDecisionMs;
-        perfDirty = true;
-      }
-      if (frameSignalMs > perfStats.maxSignalMs) {
-        perfStats.maxSignalMs = frameSignalMs;
-        perfDirty = true;
-      }
-      if (frameHudMs > perfStats.maxHudMs) {
-        perfStats.maxHudMs = frameHudMs;
-        perfDirty = true;
-      }
-      if (frameRenderMs > perfStats.maxRenderMs) {
-        perfStats.maxRenderMs = frameRenderMs;
-        perfDirty = true;
-      }
+      let perfDirty = perfStats.frames === 1 || perfStats.frames % 15 === 0;
+      if (frameTotalMs > perfStats.maxFrameMs) perfStats.maxFrameMs = frameTotalMs;
+      if (frameLogicMs > perfStats.maxLogicMs) perfStats.maxLogicMs = frameLogicMs;
+      if (rafDtMs > perfStats.maxRafMs && perfStats.frames > 2) perfStats.maxRafMs = rafDtMs;
+      if (frameLaneDecisionMs > perfStats.maxLaneDecisionMs) perfStats.maxLaneDecisionMs = frameLaneDecisionMs;
+      if (frameSignalMs > perfStats.maxSignalMs) perfStats.maxSignalMs = frameSignalMs;
+      if (frameHudMs > perfStats.maxHudMs) perfStats.maxHudMs = frameHudMs;
+      if (frameRenderMs > perfStats.maxRenderMs) perfStats.maxRenderMs = frameRenderMs;
+
       const winDt = tEnd - perfStats.winLastTs;
       if (winDt >= 1000) {
         perfStats.fps = Math.round((perfStats.winFrames * 1000) / winDt);
         perfStats.last1sMaxMs = perfStats.winMaxMs;
         perfStats.last1sMaxRafMs = perfStats.winMaxRafMs;
+        perfStats.last1sWorstCause = perfStats.winWorstCause;
         perfStats.winFrames = 0;
         perfStats.winMaxMs = 0;
         perfStats.winMaxRafMs = 0;
+        perfStats.winWorstCause = 'none';
         perfStats.winLastTs = tEnd;
         perfDirty = true;
       }
+
+      // Dynamic resolution every 2 seconds during gameplay (unless ?pr=... override is active)
+      const win2sDt = tEnd - perfStats.win2sLastTs;
+      if (win2sDt >= 2000) {
+        if (flags.pr === 0 && isPlaying) {
+          const avgFps2s = (perfStats.win2sFrames * 1000) / win2sDt;
+          let nextDpr = currentDpr;
+          if (avgFps2s < 50 && currentDpr > 1.0) {
+            nextDpr = Math.max(1.0, Math.round((currentDpr - 0.15) * 100) / 100);
+          } else if (avgFps2s >= 57 && currentDpr < maxTargetDpr) {
+            nextDpr = Math.min(maxTargetDpr, Math.round((currentDpr + 0.1) * 100) / 100);
+          }
+          if (nextDpr !== currentDpr) {
+            currentDpr = nextDpr;
+            renderer.setPixelRatio(currentDpr);
+            if (useComposer) composer.setPixelRatio(currentDpr);
+            perfDirty = true;
+          }
+        }
+        perfStats.win2sFrames = 0;
+        perfStats.win2sLastTs = tEnd;
+      }
+
       if (perfDirty) {
         const objCount = g ? g.objects.length : 0;
         const drawCalls = renderer.info.render.calls;
@@ -2373,21 +2410,23 @@ export default function AsphaltOllie({
           canvas.dataset.perfMax = perfStats.maxFrameMs.toFixed(1);
           canvas.dataset.perfRaf = perfStats.maxRafMs.toFixed(1);
           canvas.dataset.perfRaf1s = perfStats.last1sMaxRafMs.toFixed(1);
-          canvas.dataset.perfLogic = perfStats.maxLogicMs.toFixed(1);
+          canvas.dataset.perfLogic = perfStats.lastLogicMs.toFixed(1);
           canvas.dataset.perfStalls = String(perfStats.stallsOver50ms);
           canvas.dataset.perfLane = perfStats.maxLaneDecisionMs.toFixed(2);
           canvas.dataset.perfSig = perfStats.maxSignalMs.toFixed(2);
           canvas.dataset.perfHud = perfStats.maxHudMs.toFixed(2);
-          canvas.dataset.perfRender = perfStats.maxRenderMs.toFixed(1);
+          canvas.dataset.perfRender = perfStats.lastRenderMs.toFixed(1);
+          canvas.dataset.perfRenderMax = perfStats.maxRenderMs.toFixed(1);
+          canvas.dataset.perfPr = currentDpr.toFixed(2);
           canvas.dataset.perfFps = String(perfStats.fps);
           canvas.dataset.perfDc = String(drawCalls);
-          canvas.dataset.perfLt = String(perfStats.longTasks);
-          canvas.dataset.perfLtMax = perfStats.maxLongTaskMs.toFixed(0);
+          canvas.dataset.perfLt = String(perfStats.playLongTasks);
+          canvas.dataset.perfLtMax = perfStats.maxPlayLongTaskMs.toFixed(0);
           canvas.dataset.perfEvt = perfStats.lastSlowEvent;
         }
         if (perfOverlayRef.current) {
           perfOverlayRef.current.textContent =
-            `FPS:${perfStats.fps} RAF1s:${perfStats.last1sMaxRafMs.toFixed(0)}ms CPU1s:${perfStats.last1sMaxMs.toFixed(1)}ms LOG:${perfStats.maxLogicMs.toFixed(1)} REN:${perfStats.maxRenderMs.toFixed(1)} LT:${perfStats.longTasks}(${perfStats.maxLongTaskMs.toFixed(0)}ms) OBJ:${objCount} DC:${drawCalls} EVT:${perfStats.lastSlowEvent}`;
+            `FPS:${perfStats.fps} PR:${currentDpr.toFixed(2)} REN:${perfStats.lastRenderMs.toFixed(1)}ms LOG:${perfStats.lastLogicMs.toFixed(1)}ms TOT:${perfStats.lastTotalMs.toFixed(1)}ms COMP:${perfStats.lastCompMs.toFixed(0)}ms WORST1s:${perfStats.last1sMaxRafMs.toFixed(0)}ms(${perfStats.last1sWorstCause}) LT:${perfStats.playLongTasks}/${perfStats.longTasks}(${perfStats.maxPlayLongTaskMs.toFixed(0)}ms) OBJ:${objCount} DC:${drawCalls}`;
         }
       }
       } catch (err) {
