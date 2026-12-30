@@ -365,7 +365,8 @@ export default function AsphaltOllie({
       antialias: true,
       powerPreference: 'high-performance'
     });
-    const mobileDpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const mobileDpr = Math.min(window.devicePixelRatio || 1, isNarrowMobile ? 1.25 : 1.5);
     renderer.setPixelRatio(mobileDpr);
     renderer.setSize(W, H, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -400,8 +401,8 @@ export default function AsphaltOllie({
     const dirLight = new THREE.DirectionalLight(0xffcb7d, 1.9);
     dirLight.position.set(24, 10.5, -14);
     dirLight.castShadow = true;
-    dirLight.shadow.mapSize.width = 1024;
-    dirLight.shadow.mapSize.height = 1024;
+    dirLight.shadow.mapSize.width = isNarrowMobile ? 512 : 1024;
+    dirLight.shadow.mapSize.height = isNarrowMobile ? 512 : 1024;
     dirLight.shadow.camera.near = 2;
     dirLight.shadow.camera.far = 54;
     dirLight.shadow.camera.left = -14;
@@ -413,12 +414,17 @@ export default function AsphaltOllie({
     dirLight.shadow.radius = 2.0;
     scene.add(dirLight);
 
-    // Postprocessing: Render -> subtle Bloom -> Edge Motion Blur + Vignette -> Output (ACESFilmic + sRGB)
+    // Postprocessing: Render -> subtle half-res Bloom -> Edge Motion Blur + Vignette -> Output
     const composer = new EffectComposer(renderer);
     composer.setPixelRatio(mobileDpr);
     composer.setSize(W, H);
     composer.addPass(new RenderPass(scene, camera));
-    const bloomPass = new UnrealBloomPass(new THREE.Vector2(W, H), 0.06, 0.25, 0.98);
+    const bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(Math.floor(W / 2), Math.floor(H / 2)),
+      0.06,
+      0.25,
+      0.98
+    );
     composer.addPass(bloomPass);
     const vignettePass = new ShaderPass(RadialBlurVignetteShader);
     composer.addPass(vignettePass);
@@ -968,15 +974,6 @@ export default function AsphaltOllie({
     const particlesGroup = new THREE.Group();
     scene.add(particlesGroup);
 
-    sceneCleanupRef.current = () => {
-      while (objectsGroup.children.length > 0) {
-        objectsGroup.remove(objectsGroup.children[0]);
-      }
-      while (particlesGroup.children.length > 0) {
-        particlesGroup.remove(particlesGroup.children[0]);
-      }
-    };
-
     const splashCanvas = document.createElement('canvas');
     splashCanvas.width = 64;
     splashCanvas.height = 64;
@@ -996,25 +993,127 @@ export default function AsphaltOllie({
       depthWrite: false
     });
 
-    // Pre-warm cached obstacle/vehicle geometries, textures, and WebGL shaders at init
-    const prewarmGroup = new THREE.Group();
-    prewarmGroup.position.set(0, -50, -30);
-    prewarmGroup.add(
-      createCarMesh('silver'),
-      createCarMesh('red'),
-      createTruckRampMesh(),
-      createRampMesh(rampDeckMat),
-      createLowObstacleMesh(),
-      createPuddleMesh(),
-      new THREE.Sprite(particleMat)
-    );
-    scene.add(prewarmGroup);
+    // Object & particle pools (zero allocations or shader compiles during gameplay)
+    const pools = {
+      car_silver: [],
+      car_red: [],
+      truck_ramp: [],
+      ramp: [],
+      low: [],
+      puddle: []
+    };
+    const makePooledMesh = (key) => {
+      let m;
+      if (key === 'car_silver') m = createCarMesh('silver');
+      else if (key === 'car_red') m = createCarMesh('red');
+      else if (key === 'truck_ramp') m = createTruckRampMesh();
+      else if (key === 'ramp') m = createRampMesh(rampDeckMat);
+      else if (key === 'low') m = createLowObstacleMesh();
+      else m = createPuddleMesh();
+      m.visible = false;
+      objectsGroup.add(m);
+      return m;
+    };
+    for (let i = 0; i < 14; i++) {
+      pools.car_silver.push(makePooledMesh('car_silver'));
+      pools.car_red.push(makePooledMesh('car_red'));
+    }
+    for (let i = 0; i < 2; i++) pools.truck_ramp.push(makePooledMesh('truck_ramp'));
+    for (let i = 0; i < 6; i++) {
+      pools.ramp.push(makePooledMesh('ramp'));
+      pools.low.push(makePooledMesh('low'));
+    }
+    for (let i = 0; i < 10; i++) pools.puddle.push(makePooledMesh('puddle'));
+
+    const resetCarSignals = (mesh) => {
+      const sig = mesh.userData?.signals;
+      if (!sig) return;
+      for (let i = 0; i < sig.left.length; i++) sig.left[i].visible = false;
+      for (let i = 0; i < sig.right.length; i++) sig.right[i].visible = false;
+      sig.arrowLeft.visible = false;
+      sig.arrowRight.visible = false;
+    };
+
+    const acquireMesh = (key) => {
+      const pool = pools[key];
+      const m = pool.length > 0 ? pool.pop() : makePooledMesh(key);
+      m.visible = true;
+      m.rotation.set(0, 0, 0);
+      if (m.userData?.signals) resetCarSignals(m);
+      return m;
+    };
+
+    const releaseMesh = (key, mesh) => {
+      if (!mesh) return;
+      mesh.visible = false;
+      if (mesh.userData?.signals) resetCarSignals(mesh);
+      if (pools[key]) pools[key].push(mesh);
+    };
+
+    const particlePool = [];
+    for (let i = 0; i < 28; i++) {
+      const sp = new THREE.Sprite(particleMat);
+      sp.visible = false;
+      particlesGroup.add(sp);
+      particlePool.push(sp);
+    }
+
+    // Pre-compile ALL shaders (including visible blinker/arrow children) at scene init
+    const prewarmMeshes = [
+      pools.car_silver[0],
+      pools.car_red[0],
+      pools.truck_ramp[0],
+      pools.ramp[0],
+      pools.low[0],
+      pools.puddle[0],
+      particlePool[0]
+    ];
+    for (let i = 0; i < prewarmMeshes.length; i++) {
+      prewarmMeshes[i].visible = true;
+      prewarmMeshes[i].position.set(0, -50, -30);
+    }
+    const preSig = pools.car_silver[0].userData?.signals;
+    if (preSig) {
+      for (let i = 0; i < preSig.left.length; i++) preSig.left[i].visible = true;
+      for (let i = 0; i < preSig.right.length; i++) preSig.right[i].visible = true;
+      preSig.arrowLeft.visible = true;
+      preSig.arrowRight.visible = true;
+    }
     renderer.compile(scene, camera);
-    scene.remove(prewarmGroup);
+    for (let i = 0; i < prewarmMeshes.length; i++) prewarmMeshes[i].visible = false;
+    resetCarSignals(pools.car_silver[0]);
+
+    sceneCleanupRef.current = () => {
+      const gCur = gameRef.current;
+      if (gCur?.objects) {
+        for (let i = 0; i < gCur.objects.length; i++) {
+          const o = gCur.objects[i];
+          if (o.poolKey && o.mesh) releaseMesh(o.poolKey, o.mesh);
+        }
+        gCur.objects.length = 0;
+      }
+      if (gCur?.particles) {
+        for (let i = 0; i < gCur.particles.length; i++) {
+          const pt = gCur.particles[i];
+          pt.mesh.visible = false;
+          particlePool.push(pt.mesh);
+        }
+        gCur.particles.length = 0;
+      }
+    };
 
     let rafId = 0;
     let lastTs = performance.now();
     let hudTimer = 0;
+    const lastHud = {
+      distance: -1,
+      score: -1,
+      speedKmh: -1,
+      slowed: false,
+      slipRatio: 0,
+      laneChanges: -1,
+      signaling: -1
+    };
 
     const loop = (now) => {
       if (disposed) return;
@@ -1064,20 +1163,48 @@ export default function AsphaltOllie({
         g.score = Math.floor(g.distance) + g.bonusPoints;
 
         hudTimer += dt;
-        const hudInterval = g.slipTimer > 0 ? 0.03 : 0.08;
+        const hudInterval = g.slipTimer > 0 ? 0.04 : 0.1;
         if (hudTimer >= hudInterval) {
           hudTimer = 0;
-          setHud({
-            distance: Math.floor(g.distance),
-            score: g.score,
-            speedKmh: Math.round(g.speed * 1.6),
-            slowed: g.slowTimer > 0,
-            slipRatio: g.slipTimer > 0 ? g.slipTimer / 0.8 : 0,
-            laneChanges: g.laneChanges,
-            signaling: g.objects.filter(
-              (o) => o.signalStarted && !o.changeDone && o.laneChange && o.z > -54 && o.z < -8
-            ).length
-          });
+          const nextDist = Math.floor(g.distance);
+          const nextScore = g.score;
+          const nextKmh = Math.round(g.speed * 1.6);
+          const nextSlowed = g.slowTimer > 0;
+          const nextSlip = g.slipTimer > 0 ? Math.round((g.slipTimer / 0.8) * 20) / 20 : 0;
+          const nextLc = g.laneChanges;
+          let nextSig = 0;
+          for (let oi = 0; oi < g.objects.length; oi++) {
+            const o = g.objects[oi];
+            if (o.signalStarted && !o.changeDone && o.laneChange && o.z > -54 && o.z < -8) {
+              nextSig++;
+            }
+          }
+          if (
+            nextDist !== lastHud.distance ||
+            nextScore !== lastHud.score ||
+            nextKmh !== lastHud.speedKmh ||
+            nextSlowed !== lastHud.slowed ||
+            nextSlip !== lastHud.slipRatio ||
+            nextLc !== lastHud.laneChanges ||
+            nextSig !== lastHud.signaling
+          ) {
+            lastHud.distance = nextDist;
+            lastHud.score = nextScore;
+            lastHud.speedKmh = nextKmh;
+            lastHud.slowed = nextSlowed;
+            lastHud.slipRatio = nextSlip;
+            lastHud.laneChanges = nextLc;
+            lastHud.signaling = nextSig;
+            setHud({
+              distance: nextDist,
+              score: nextScore,
+              speedKmh: nextKmh,
+              slowed: nextSlowed,
+              slipRatio: nextSlip,
+              laneChanges: nextLc,
+              signaling: nextSig
+            });
+          }
         }
 
         // Steering along a smooth curved trajectory (critically damped spring toward targetX)
@@ -1206,12 +1333,12 @@ export default function AsphaltOllie({
         // Pre-spawn initial traffic so first encounters happen around 50-80m
         if (!g.starterSpawned) {
           g.starterSpawned = true;
-          const starterSame = createCarMesh('silver');
+          const starterSame = acquireMesh('car_silver');
           starterSame.position.set(LANES_X[3], 0, -46);
           starterSame.rotation.y = Math.PI;
-          objectsGroup.add(starterSame);
           g.objects.push({
             type: 'car',
+            poolKey: 'car_silver',
             dir: 'same',
             x: LANES_X[3],
             z: -46,
@@ -1221,11 +1348,11 @@ export default function AsphaltOllie({
             mesh: starterSame
           });
 
-          const starterOncoming = createCarMesh('red');
+          const starterOncoming = acquireMesh('car_red');
           starterOncoming.position.set(LANES_X[0], 0, -76);
-          objectsGroup.add(starterOncoming);
           g.objects.push({
             type: 'car',
+            poolKey: 'car_red',
             dir: 'oncoming',
             x: LANES_X[0],
             z: -76,
@@ -1252,10 +1379,10 @@ export default function AsphaltOllie({
           let truckInPlay = false;
           let truckDropZoneClear = true;
 
-          for (const o of g.objects) {
+          for (let oi = 0; oi < g.objects.length; oi++) {
+            const o = g.objects[oi];
             if (o.type === 'truck_ramp') {
               truckInPlay = true;
-              // Keep drop-off zone ahead of the truck (-Z side) free of cars and puddles
               if (o.z - o.halfD > spawnZ - 8 && o.z - o.halfD < spawnZ + 32) {
                 truckDropZoneClear = false;
               }
@@ -1270,7 +1397,6 @@ export default function AsphaltOllie({
                   }
                 }
               }
-              // Prevent 2 cars side-by-side in the same direction OR 2 oncoming cars in parallel
               if ((o.type === 'car' || o.type === 'truck_ramp') && o.z < spawnZ + 26) {
                 if (o.dir === 'same') sameNearSpawn = true;
                 if (o.dir === 'oncoming') oncomingNearSpawn = true;
@@ -1289,9 +1415,13 @@ export default function AsphaltOllie({
           const freeOncoming = [0, 1].filter((li) => !blockedOncoming.has(li));
           const freeSame = [2, 3].filter((li) => !blockedSame.has(li));
           const totalFree = freeOncoming.length + freeSame.length;
-          const nearMedianGap = roadSegZ.some(
-            (sz, idx) => isMedianGap(idx) && sz > spawnZ - 16 && sz < spawnZ + 10
-          );
+          let nearMedianGap = false;
+          for (let si = 0; si < roadSegZ.length; si++) {
+            if (isMedianGap(si) && roadSegZ[si] > spawnZ - 16 && roadSegZ[si] < spawnZ + 10) {
+              nearMedianGap = true;
+              break;
+            }
+          }
           const roll = Math.random();
 
           if (
@@ -1303,14 +1433,13 @@ export default function AsphaltOllie({
             freeSame.length >= 1 &&
             roll < 0.08
           ) {
-            // Special low-frequency Truck-Ramp in one of the right same-direction lanes
             const laneIdx = freeSame[Math.floor(Math.random() * freeSame.length)];
             const laneX = LANES_X[laneIdx];
-            const truckMesh = createTruckRampMesh();
+            const truckMesh = acquireMesh('truck_ramp');
             truckMesh.position.set(laneX, 0, spawnZ);
-            objectsGroup.add(truckMesh);
             g.objects.push({
               type: 'truck_ramp',
+              poolKey: 'truck_ramp',
               dir: 'same',
               x: laneX,
               z: spawnZ,
@@ -1323,18 +1452,17 @@ export default function AsphaltOllie({
             g.truckCooldown = 16.0;
             g.spawnTimer = 0.85;
           } else if (roll < 0.12) {
-            // Narrow ramp centered in an open lane so lane-snapped skater can ride it squarely
             const openAll = [...freeOncoming, ...freeSame];
             const laneIdx =
               openAll.length > 0
                 ? openAll[Math.floor(Math.random() * openAll.length)]
                 : Math.floor(Math.random() * 4);
             const rampX = LANES_X[laneIdx];
-            const rampMesh = createRampMesh(rampDeckMat);
+            const rampMesh = acquireMesh('ramp');
             rampMesh.position.set(rampX, 0, spawnZ);
-            objectsGroup.add(rampMesh);
             g.objects.push({
               type: 'ramp',
+              poolKey: 'ramp',
               x: rampX,
               z: spawnZ,
               halfW: 0.45,
@@ -1344,18 +1472,17 @@ export default function AsphaltOllie({
             });
             g.spawnTimer = 0.56 - density * 0.18;
           } else if (roll < 0.21) {
-            // Occasional low manhole / debris obstacle in any lane (for manual ollie on flat road)
             const openAll = [...freeOncoming, ...freeSame];
             const laneIdx =
               openAll.length > 0
                 ? openAll[Math.floor(Math.random() * openAll.length)]
                 : Math.floor(Math.random() * 4);
             const laneX = LANES_X[laneIdx];
-            const lowMesh = createLowObstacleMesh();
+            const lowMesh = acquireMesh('low');
             lowMesh.position.set(laneX, 0, spawnZ);
-            objectsGroup.add(lowMesh);
             g.objects.push({
               type: 'low',
+              poolKey: 'low',
               x: laneX,
               z: spawnZ,
               halfW: 0.58,
@@ -1371,11 +1498,11 @@ export default function AsphaltOllie({
             if (eligiblePuddleLanes.length >= 2 && puddleLanesNearSpawn.size < 2) {
               const laneX =
                 LANES_X[eligiblePuddleLanes[Math.floor(Math.random() * eligiblePuddleLanes.length)]];
-              const puddleMesh = createPuddleMesh();
+              const puddleMesh = acquireMesh('puddle');
               puddleMesh.position.set(laneX, 0, spawnZ);
-              objectsGroup.add(puddleMesh);
               g.objects.push({
                 type: 'puddle',
+                poolKey: 'puddle',
                 x: laneX,
                 z: spawnZ,
                 halfW: 0.95,
@@ -1388,7 +1515,6 @@ export default function AsphaltOllie({
               g.spawnTimer = 0.16;
             }
           } else if (rampLandingClear && totalFree >= 2) {
-            // Right lanes get progressively denser early so camping right always crashes before 800m
             const sameChance = 0.56 + rightPressure * 0.10;
             const wantSame = Math.random() < sameChance;
             if (wantSame && truckDropZoneClear && !sameNearSpawn && freeSame.length >= 1) {
@@ -1398,11 +1524,10 @@ export default function AsphaltOllie({
                 : freeSame[Math.floor(Math.random() * freeSame.length)];
               g.lastSameLane = laneIdx;
               const laneX = LANES_X[laneIdx];
-              const variant = Math.random() < 0.5 ? 'silver' : 'red';
-              const carMesh = createCarMesh(variant);
+              const poolKey = Math.random() < 0.5 ? 'car_silver' : 'car_red';
+              const carMesh = acquireMesh(poolKey);
               carMesh.position.set(laneX, 0, spawnZ);
               carMesh.rotation.y = Math.PI;
-              objectsGroup.add(carMesh);
               const changeChance = 0.35 + density * 0.12;
               const canLaneChange =
                 g.distance > 25 && (g.carsSinceLaneChange >= 2 || Math.random() < changeChance);
@@ -1412,6 +1537,7 @@ export default function AsphaltOllie({
               const targetIdx = laneIdx === 2 ? 3 : 2;
               g.objects.push({
                 type: 'car',
+                poolKey,
                 dir: 'same',
                 x: laneX,
                 z: spawnZ,
@@ -1421,10 +1547,12 @@ export default function AsphaltOllie({
                 laneChange: canLaneChange,
                 targetLaneIdx: targetIdx,
                 signalDir: canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0,
+                changeStartX: laneX,
                 targetLaneX: canLaneChange ? LANES_X[targetIdx] : laneX,
                 signalStarted: false,
                 signalElapsed: 0,
                 changeTriggered: false,
+                changeT: 0,
                 changeDone: false,
                 mesh: carMesh
               });
@@ -1432,10 +1560,9 @@ export default function AsphaltOllie({
             } else if (!oncomingNearSpawn && freeOncoming.length >= 1 && totalFree >= 2) {
               const laneIdx = freeOncoming[Math.floor(Math.random() * freeOncoming.length)];
               const laneX = LANES_X[laneIdx];
-              const variant = Math.random() < 0.5 ? 'silver' : 'red';
-              const carMesh = createCarMesh(variant);
+              const poolKey = Math.random() < 0.5 ? 'car_silver' : 'car_red';
+              const carMesh = acquireMesh(poolKey);
               carMesh.position.set(laneX, 0, spawnZ);
-              objectsGroup.add(carMesh);
               const changeChance = 0.30 + density * 0.12;
               const canLaneChange =
                 g.distance > 40 && (g.carsSinceLaneChange >= 2 || Math.random() < changeChance);
@@ -1445,6 +1572,7 @@ export default function AsphaltOllie({
               const targetIdx = laneIdx === 0 ? 1 : 0;
               g.objects.push({
                 type: 'car',
+                poolKey,
                 dir: 'oncoming',
                 x: laneX,
                 z: spawnZ,
@@ -1454,10 +1582,12 @@ export default function AsphaltOllie({
                 laneChange: canLaneChange,
                 targetLaneIdx: targetIdx,
                 signalDir: canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0,
+                changeStartX: laneX,
                 targetLaneX: canLaneChange ? LANES_X[targetIdx] : laneX,
                 signalStarted: false,
                 signalElapsed: 0,
                 changeTriggered: false,
+                changeT: 0,
                 changeDone: false,
                 mesh: carMesh
               });
@@ -1494,30 +1624,31 @@ export default function AsphaltOllie({
           obj.z += objSpeed * dt;
           obj.mesh.position.z = obj.z;
 
-          // Legible amber turn signals + overhead arrow for lane-changing cars (mid-distance, >=1s blink before move)
+          // Legible amber turn signals + overhead arrow for lane-changing cars (zero-allocation)
           if (obj.type === 'car' && obj.laneChange && !obj.changeDone && obj.mesh.userData?.signals) {
             const sig = obj.mesh.userData.signals;
             const triggerZ = obj.dir === 'oncoming' ? -95 : -44;
             const minSafeZ = obj.dir === 'oncoming' ? -55 : -20;
             if (!obj.signalStarted && obj.z > triggerZ && obj.z < minSafeZ) {
-              const targetBlockedByVehicle = g.objects.some(
-                (other) =>
-                  other !== obj &&
-                  other.dir === obj.dir &&
+              let blockedOrChanging = false;
+              for (let j = 0; j < g.objects.length; j++) {
+                const other = g.objects[j];
+                if (other === obj || other.dir !== obj.dir) continue;
+                if (
                   Math.abs(other.x - obj.targetLaneX) < 1.1 &&
                   Math.abs(other.z - obj.z) < 4.0
-              );
-              const otherChangingSameDir = g.objects.some(
-                (other) =>
-                  other !== obj &&
-                  other.type === 'car' &&
-                  other.dir === obj.dir &&
-                  other.signalStarted &&
-                  !other.changeDone
-              );
+                ) {
+                  blockedOrChanging = true;
+                  break;
+                }
+                if (other.type === 'car' && other.signalStarted && !other.changeDone) {
+                  blockedOrChanging = true;
+                  break;
+                }
+              }
               const skaterUnsafe =
                 (g.slipTimer > 0 && obj.targetLaneIdx === g.lane) || obj.z > -16;
-              if (!targetBlockedByVehicle && !otherChangingSameDir && !skaterUnsafe) {
+              if (!blockedOrChanging && !skaterUnsafe) {
                 obj.signalStarted = true;
                 obj.signalElapsed = 0;
               }
@@ -1535,13 +1666,17 @@ export default function AsphaltOllie({
                   obj.signalStarted = false;
                 } else {
                   obj.changeTriggered = true;
+                  obj.changeStartX = obj.x;
+                  obj.changeT = 0;
                 }
               }
               if (obj.changeTriggered) {
-                const slideRate = obj.dir === 'oncoming' ? 8.0 : 5.2;
-                obj.x += (obj.targetLaneX - obj.x) * Math.min(1, slideRate * dt);
+                const dur = obj.dir === 'oncoming' ? 0.34 : 0.48;
+                obj.changeT = Math.min(1, obj.changeT + dt / dur);
+                const s = obj.changeT * obj.changeT * (3 - 2 * obj.changeT);
+                obj.x = obj.changeStartX + (obj.targetLaneX - obj.changeStartX) * s;
                 obj.mesh.position.x = obj.x;
-                if (Math.abs(obj.targetLaneX - obj.x) < 0.08) {
+                if (obj.changeT >= 1) {
                   obj.x = obj.targetLaneX;
                   obj.mesh.position.x = obj.x;
                   obj.changeDone = true;
@@ -1550,11 +1685,10 @@ export default function AsphaltOllie({
               }
               const activeWindow = obj.signalStarted && !obj.changeDone && obj.laneChange && obj.z < -8;
               const blinkOn = activeWindow && (tNow * 5.0) % 1 < 0.75;
-              // Same-direction car is rotated Math.PI, oncoming is unrotated
               const showLeftMesh = obj.dir === 'same' ? obj.signalDir > 0 : obj.signalDir < 0;
               const showRightMesh = obj.dir === 'same' ? obj.signalDir < 0 : obj.signalDir > 0;
-              for (const m of sig.left) m.visible = blinkOn && showLeftMesh;
-              for (const m of sig.right) m.visible = blinkOn && showRightMesh;
+              for (let si = 0; si < sig.left.length; si++) sig.left[si].visible = blinkOn && showLeftMesh;
+              for (let si = 0; si < sig.right.length; si++) sig.right[si].visible = blinkOn && showRightMesh;
               sig.arrowRight.visible =
                 activeWindow && (obj.dir === 'same' ? obj.signalDir < 0 : obj.signalDir > 0);
               sig.arrowLeft.visible =
@@ -1563,23 +1697,16 @@ export default function AsphaltOllie({
           }
 
           if ((obj.type === 'car' || obj.type === 'truck_ramp') && obj.mesh.userData?.wheels) {
-            for (const w of obj.mesh.userData.wheels) {
-              w.rotation.x += wheelSpin * dt * 2.4;
+            const wheels = obj.mesh.userData.wheels;
+            const dWheel = wheelSpin * dt * 2.4;
+            for (let wi = 0; wi < wheels.length; wi++) {
+              wheels[wi].rotation.x += dWheel;
             }
-          }
-
-          // Limit shadows to nearby obstacles for 60fps on mobile
-          const nearShadow = obj.z > -26;
-          if (obj.nearShadow !== nearShadow) {
-            obj.nearShadow = nearShadow;
-            obj.mesh.traverse((m) => {
-              if (m.isMesh) m.castShadow = nearShadow;
-            });
           }
 
           if (obj.z > Z_DESPAWN) {
             if (g.onTruck === obj) g.onTruck = null;
-            objectsGroup.remove(obj.mesh);
+            releaseMesh(obj.poolKey, obj.mesh);
             g.objects.splice(i, 1);
             continue;
           }
@@ -1684,11 +1811,12 @@ export default function AsphaltOllie({
               g.shake = Math.max(g.shake || 0, 0.11);
               sfx.puddle(mutedRef.current);
               for (let p = 0; p < 14; p++) {
-                const pm = new THREE.Sprite(particleMat);
+                const pm = particlePool.length > 0 ? particlePool.pop() : null;
+                if (!pm) break;
                 const sSize = 0.22 + Math.random() * 0.14;
                 pm.scale.set(sSize, sSize, 1);
                 pm.position.set(g.playerX, 0.25, Z_PLAYER);
-                particlesGroup.add(pm);
+                pm.visible = true;
                 g.particles.push({
                   mesh: pm,
                   vx: (Math.random() - 0.5) * 6.5,
@@ -1741,7 +1869,8 @@ export default function AsphaltOllie({
           pt.vy -= 18 * dt;
           pt.life -= dt;
           if (pt.life <= 0 || pt.mesh.position.y < 0) {
-            particlesGroup.remove(pt.mesh);
+            pt.mesh.visible = false;
+            particlePool.push(pt.mesh);
             g.particles.splice(i, 1);
           }
         }
