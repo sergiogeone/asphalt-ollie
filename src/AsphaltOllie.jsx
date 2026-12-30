@@ -1026,8 +1026,6 @@ export default function AsphaltOllie({
       if (!sig) return;
       for (let i = 0; i < sig.left.length; i++) sig.left[i].visible = false;
       for (let i = 0; i < sig.right.length; i++) sig.right[i].visible = false;
-      sig.arrowLeft.visible = false;
-      sig.arrowRight.visible = false;
     };
 
     const acquireMesh = (key) => {
@@ -1054,7 +1052,7 @@ export default function AsphaltOllie({
       particlePool.push(sp);
     }
 
-    // Pre-compile ALL shaders & GPU pipelines (ShadowMap, RenderPass, UnrealBloomPass, SpriteMaterial, arrows)
+    // Pre-compile ALL shaders & GPU pipelines (ShadowMap, RenderPass, UnrealBloomPass, SpriteMaterial, blinkers)
     const prewarmMeshes = [
       pools.car_silver[0],
       pools.car_red[0],
@@ -1071,8 +1069,6 @@ export default function AsphaltOllie({
       if (preSig) {
         for (let i = 0; i < preSig.left.length; i++) preSig.left[i].visible = true;
         for (let i = 0; i < preSig.right.length; i++) preSig.right[i].visible = true;
-        preSig.arrowLeft.visible = true;
-        preSig.arrowRight.visible = true;
       }
     }
     renderer.compile(scene, camera);
@@ -1658,10 +1654,6 @@ export default function AsphaltOllie({
               const showRightMesh = obj.dir === 'same' ? obj.signalDir < 0 : obj.signalDir > 0;
               for (let si = 0; si < sig.left.length; si++) sig.left[si].visible = blinkOn && showLeftMesh;
               for (let si = 0; si < sig.right.length; si++) sig.right[si].visible = blinkOn && showRightMesh;
-              sig.arrowRight.visible =
-                activeWindow && (obj.dir === 'same' ? obj.signalDir < 0 : obj.signalDir > 0);
-              sig.arrowLeft.visible =
-                activeWindow && (obj.dir === 'same' ? obj.signalDir > 0 : obj.signalDir < 0);
               frameSignalMs += performance.now() - tSig0;
             }
           }

@@ -637,72 +637,44 @@ export function createCarMesh(variant = 'silver') {
   g.userData.wheels = wheels;
 
   if (!createCarMesh._amberMat) {
-    createCarMesh._amberMat = new THREE.MeshBasicMaterial({ color: 0xff6b00 });
+    createCarMesh._amberMat = new THREE.MeshBasicMaterial({ color: 0xff8c00 });
     createCarMesh._amberGlowMat = new THREE.SpriteMaterial({
       map: createCarMesh._glowTex,
-      color: 0xff7b00,
+      color: 0xff9500,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.96,
       depthWrite: false
     });
-    createCarMesh._arrowBgMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-    createCarMesh._arrowBorderMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
-    createCarMesh._signalBoxGeo = new THREE.BoxGeometry(0.68, 0.38, 0.28);
-    createCarMesh._arrowBorderGeo = new THREE.BoxGeometry(2.18, 1.18, 0.10);
-    createCarMesh._arrowBgGeo = new THREE.BoxGeometry(1.98, 0.98, 0.14);
-    createCarMesh._arrowShaftGeo = new THREE.BoxGeometry(0.78, 0.32, 0.20);
-    createCarMesh._arrowHeadGeo = new THREE.ConeGeometry(0.44, 0.72, 4);
+    createCarMesh._signalBoxGeo = new THREE.BoxGeometry(0.92, 0.48, 0.34);
   }
 
   const leftSignals = [];
   const rightSignals = [];
   for (const sz of [-1.93, 1.93]) {
     const lBox = new THREE.Mesh(createCarMesh._signalBoxGeo, createCarMesh._amberMat);
-    lBox.position.set(-0.96, 0.68, sz);
+    lBox.position.set(-1.02, 0.72, sz);
     lBox.visible = false;
     const lGlow = new THREE.Sprite(createCarMesh._amberGlowMat);
-    lGlow.scale.set(1.55, 1.55, 1);
-    lGlow.position.set(-1.02, 0.68, sz + (sz > 0 ? 0.20 : -0.20));
+    lGlow.scale.set(2.35, 2.35, 1);
+    lGlow.position.set(-1.08, 0.72, sz + (sz > 0 ? 0.24 : -0.24));
     lGlow.visible = false;
     g.add(lBox, lGlow);
     leftSignals.push(lBox, lGlow);
 
     const rBox = new THREE.Mesh(createCarMesh._signalBoxGeo, createCarMesh._amberMat);
-    rBox.position.set(0.96, 0.68, sz);
+    rBox.position.set(1.02, 0.72, sz);
     rBox.visible = false;
     const rGlow = new THREE.Sprite(createCarMesh._amberGlowMat);
-    rGlow.scale.set(1.55, 1.55, 1);
-    rGlow.position.set(1.02, 0.68, sz + (sz > 0 ? 0.20 : -0.20));
+    rGlow.scale.set(2.35, 2.35, 1);
+    rGlow.position.set(1.08, 0.72, sz + (sz > 0 ? 0.24 : -0.24));
     rGlow.visible = false;
     g.add(rBox, rGlow);
     rightSignals.push(rBox, rGlow);
   }
 
-  const make3DArrow = (dir) => {
-    const ag = new THREE.Group();
-    ag.scale.set(1 / 0.58, 1, 1);
-    ag.position.set(0, 2.65, 0);
-    const border = new THREE.Mesh(createCarMesh._arrowBorderGeo, createCarMesh._arrowBorderMat);
-    const bg = new THREE.Mesh(createCarMesh._arrowBgGeo, createCarMesh._arrowBgMat);
-    const shaft = new THREE.Mesh(createCarMesh._arrowShaftGeo, createCarMesh._amberMat);
-    shaft.position.set(-dir * 0.26, 0, 0);
-    const head = new THREE.Mesh(createCarMesh._arrowHeadGeo, createCarMesh._amberMat);
-    head.rotation.z = -dir * (Math.PI / 2);
-    head.position.set(dir * 0.38, 0, 0);
-    ag.add(border, bg, shaft, head);
-    ag.visible = false;
-    return ag;
-  };
-
-  const arrowLeftSprite = make3DArrow(-1);
-  const arrowRightSprite = make3DArrow(1);
-  g.add(arrowLeftSprite, arrowRightSprite);
-
   g.userData.signals = {
     left: leftSignals,
-    right: rightSignals,
-    arrowLeft: arrowLeftSprite,
-    arrowRight: arrowRightSprite
+    right: rightSignals
   };
 
   // Contact shadow
