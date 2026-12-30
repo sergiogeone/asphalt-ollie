@@ -1054,7 +1054,7 @@ export default function AsphaltOllie({
       particlePool.push(sp);
     }
 
-    // Pre-compile ALL shaders (including visible blinker/arrow children) at scene init
+    // Pre-compile ALL shaders & GPU pipelines (ShadowMap, RenderPass, UnrealBloomPass, SpriteMaterial, arrows)
     const prewarmMeshes = [
       pools.car_silver[0],
       pools.car_red[0],
@@ -1064,18 +1064,22 @@ export default function AsphaltOllie({
     ];
     for (let i = 0; i < prewarmMeshes.length; i++) {
       prewarmMeshes[i].visible = true;
-      prewarmMeshes[i].position.set(0, -50, -30);
+      prewarmMeshes[i].position.set(0, 0.25, -24);
     }
-    const preSig = pools.car_silver[0].userData?.signals;
-    if (preSig) {
-      for (let i = 0; i < preSig.left.length; i++) preSig.left[i].visible = true;
-      for (let i = 0; i < preSig.right.length; i++) preSig.right[i].visible = true;
-      preSig.arrowLeft.visible = true;
-      preSig.arrowRight.visible = true;
+    for (const carPool of [pools.car_silver[0], pools.car_red[0]]) {
+      const preSig = carPool.userData?.signals;
+      if (preSig) {
+        for (let i = 0; i < preSig.left.length; i++) preSig.left[i].visible = true;
+        for (let i = 0; i < preSig.right.length; i++) preSig.right[i].visible = true;
+        preSig.arrowLeft.visible = true;
+        preSig.arrowRight.visible = true;
+      }
     }
     renderer.compile(scene, camera);
+    composer.render();
     for (let i = 0; i < prewarmMeshes.length; i++) prewarmMeshes[i].visible = false;
     resetCarSignals(pools.car_silver[0]);
+    resetCarSignals(pools.car_red[0]);
 
     sceneCleanupRef.current = () => {
       const gCur = gameRef.current;
@@ -1096,6 +1100,18 @@ export default function AsphaltOllie({
       }
     };
 
+    const disableLaneChanges =
+      typeof window !== 'undefined' && new URLSearchParams(window.location.search).has('noLaneChange');
+    const perfStats = {
+      frames: 0,
+      stallsOver50ms: 0,
+      maxFrameMs: 0,
+      maxLaneDecisionMs: 0,
+      maxSignalMs: 0,
+      maxHudMs: 0,
+      maxRenderMs: 0
+    };
+
     let rafId = 0;
     let lastTs = performance.now();
     let hudTimer = 0;
@@ -1113,8 +1129,12 @@ export default function AsphaltOllie({
       if (disposed) return;
       rafId = requestAnimationFrame(loop);
       try {
+      const tFrame0 = performance.now();
       const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
+      let frameLaneDecisionMs = 0;
+      let frameSignalMs = 0;
+      let frameHudMs = 0;
       const g = gameRef.current;
 
       if (g && g.status === 'playing' && !modalOpenRef.current) {
@@ -1187,6 +1207,7 @@ export default function AsphaltOllie({
             lastHud.slipRatio = nextSlip;
             lastHud.laneChanges = nextLc;
             lastHud.signaling = nextSig;
+            const tHud0 = performance.now();
             setHud({
               distance: nextDist,
               score: nextScore,
@@ -1196,6 +1217,7 @@ export default function AsphaltOllie({
               laneChanges: nextLc,
               signaling: nextSig
             });
+            frameHudMs += performance.now() - tHud0;
           }
         }
 
@@ -1569,11 +1591,12 @@ export default function AsphaltOllie({
           obj.mesh.position.z = obj.z;
 
           // Legible amber turn signals + overhead arrow for lane-changing cars (zero-allocation)
-          if (obj.type === 'car' && obj.laneChange && !obj.changeDone && obj.mesh.userData?.signals) {
+          if (!disableLaneChanges && obj.type === 'car' && obj.laneChange && !obj.changeDone && obj.mesh.userData?.signals) {
             const sig = obj.mesh.userData.signals;
             const triggerZ = obj.dir === 'oncoming' ? -95 : -44;
-            const minSafeZ = obj.dir === 'oncoming' ? -55 : -20;
+            const minSafeZ = obj.dir === 'oncoming' ? -62 : -20;
             if (!obj.signalStarted && obj.z > triggerZ && obj.z < minSafeZ) {
+              const tDec0 = performance.now();
               let blockedOrChanging = false;
               for (let j = 0; j < g.objects.length; j++) {
                 const other = g.objects[j];
@@ -1596,11 +1619,13 @@ export default function AsphaltOllie({
                 obj.signalStarted = true;
                 obj.signalElapsed = 0;
               }
+              frameLaneDecisionMs += performance.now() - tDec0;
             } else if (!obj.signalStarted && obj.z >= minSafeZ) {
               obj.laneChange = false;
             }
 
             if (obj.signalStarted) {
+              const tSig0 = performance.now();
               obj.signalElapsed += dt;
               if (!obj.changeTriggered && obj.signalElapsed >= 1.02) {
                 const skaterUnsafeNow =
@@ -1637,6 +1662,7 @@ export default function AsphaltOllie({
                 activeWindow && (obj.dir === 'same' ? obj.signalDir < 0 : obj.signalDir > 0);
               sig.arrowLeft.visible =
                 activeWindow && (obj.dir === 'same' ? obj.signalDir > 0 : obj.signalDir < 0);
+              frameSignalMs += performance.now() - tSig0;
             }
           }
 
@@ -2191,7 +2217,42 @@ export default function AsphaltOllie({
       leafInstanced.instanceMatrix.needsUpdate = true;
 
       skyDome.rotation.y = -Math.PI / 2 + tNow * 0.004;
+      const tRen0 = performance.now();
       composer.render();
+      const frameRenderMs = performance.now() - tRen0;
+      const frameTotalMs = performance.now() - tFrame0;
+
+      perfStats.frames++;
+      if (frameTotalMs > 50) perfStats.stallsOver50ms++;
+      let perfDirty = perfStats.frames === 1 || perfStats.frames % 30 === 0;
+      if (frameTotalMs > perfStats.maxFrameMs) {
+        perfStats.maxFrameMs = frameTotalMs;
+        perfDirty = true;
+      }
+      if (frameLaneDecisionMs > perfStats.maxLaneDecisionMs) {
+        perfStats.maxLaneDecisionMs = frameLaneDecisionMs;
+        perfDirty = true;
+      }
+      if (frameSignalMs > perfStats.maxSignalMs) {
+        perfStats.maxSignalMs = frameSignalMs;
+        perfDirty = true;
+      }
+      if (frameHudMs > perfStats.maxHudMs) {
+        perfStats.maxHudMs = frameHudMs;
+        perfDirty = true;
+      }
+      if (frameRenderMs > perfStats.maxRenderMs) {
+        perfStats.maxRenderMs = frameRenderMs;
+        perfDirty = true;
+      }
+      if (perfDirty && canvas) {
+        canvas.dataset.perfMax = perfStats.maxFrameMs.toFixed(1);
+        canvas.dataset.perfStalls = String(perfStats.stallsOver50ms);
+        canvas.dataset.perfLane = perfStats.maxLaneDecisionMs.toFixed(2);
+        canvas.dataset.perfSig = perfStats.maxSignalMs.toFixed(2);
+        canvas.dataset.perfHud = perfStats.maxHudMs.toFixed(2);
+        canvas.dataset.perfRender = perfStats.maxRenderMs.toFixed(1);
+      }
       } catch (err) {
         console.error('AsphaltOllie loop error:', err);
       }

@@ -623,7 +623,7 @@ export function createCarMesh(variant = 'silver') {
 
       const tire = new THREE.Mesh(c.tireGeo, tireMat);
       tire.rotation.z = Math.PI / 2;
-      tire.castShadow = true;
+      tire.castShadow = false;
 
       const rim = new THREE.Mesh(c.rimGeo, rimMat);
       rim.rotation.z = Math.PI / 2;
