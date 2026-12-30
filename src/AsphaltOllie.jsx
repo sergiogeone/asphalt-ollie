@@ -2332,28 +2332,36 @@ export default function AsphaltOllie({
     const g = gameRef.current;
     if (!g || g.status !== 'playing') return;
     dragRef.current.active = true;
+    dragRef.current.pointerId = e.pointerId;
     dragRef.current.lastX = e.clientX;
     dragRef.current.lastY = e.clientY;
-    dragRef.current.ollied = false;
-    dragRef.current.swiped = false;
+    dragRef.current.consumed = false;
   };
 
   const handlePointerMove = (e) => {
-    if (!dragRef.current.active || !gameRef.current || gameRef.current.status !== 'playing') return;
+    if (!dragRef.current.active || dragRef.current.consumed || !gameRef.current || gameRef.current.status !== 'playing') return;
+    if (dragRef.current.pointerId != null && e.pointerId != null && e.pointerId !== dragRef.current.pointerId) return;
     const dx = e.clientX - dragRef.current.lastX;
     const dy = e.clientY - (dragRef.current.lastY ?? e.clientY);
-    if (dy < -36 && !dragRef.current.ollied) {
-      dragRef.current.ollied = true;
-      triggerManualOllie();
-    }
-    if (!dragRef.current.swiped && Math.abs(dx) > 22) {
-      dragRef.current.swiped = true;
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+    if (absDx < 28 && absDy < 28) return;
+    if (absDy >= absDx * 1.5) {
+      if (dy < 0) {
+        dragRef.current.consumed = true;
+        triggerManualOllie();
+      }
+    } else if (absDx >= absDy * 1.5) {
+      dragRef.current.consumed = true;
       shiftLane(dx > 0 ? 1 : -1);
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e) => {
+    if (e && dragRef.current.pointerId != null && e.pointerId != null && e.pointerId !== dragRef.current.pointerId) return;
     dragRef.current.active = false;
+    dragRef.current.pointerId = null;
+    dragRef.current.consumed = false;
     if (gameRef.current) gameRef.current.steerDir = 0;
   };
 
