@@ -186,8 +186,11 @@ export default function AsphaltOllie({
   const urlFlags = useRef(null);
   if (!urlFlags.current) {
     const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+    const prVal = Number(sp?.get('pr'));
     urlFlags.current = {
       isTester: Boolean(sp?.get('tester')),
+      pr: Number.isFinite(prVal) && prVal > 0 ? prVal : 0,
+      noComposer: Boolean(sp?.has('nocomposer')),
       noLaneChanges: Boolean(sp?.has('nolanechanges') || sp?.has('noLaneChange')),
       noIndicators: Boolean(sp?.has('noindicators')),
       noParticles: Boolean(sp?.has('noparticles')),
@@ -386,20 +389,21 @@ export default function AsphaltOllie({
     const canvas = canvasRef.current;
     if (!canvas) return;
 
+    const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 768;
+    const rawDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    const mobileDpr = flags.pr > 0 ? Math.min(flags.pr, 1.5) : Math.min(rawDpr, isNarrowMobile ? 1.25 : 1.5);
     const renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: rawDpr < 1.5 && mobileDpr < 1.5,
       powerPreference: 'high-performance'
     });
-    const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 768;
-    const mobileDpr = Math.min(window.devicePixelRatio || 1, isNarrowMobile ? 1.25 : 1.5);
     renderer.setPixelRatio(mobileDpr);
     renderer.setSize(W, H, false);
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = !flags.noShadows;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.shadowMap.type = isNarrowMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x99cbe8);
@@ -1094,7 +1098,8 @@ export default function AsphaltOllie({
       }
     }
     renderer.compile(scene, camera);
-    composer.render();
+    if (flags.noComposer) renderer.render(scene, camera);
+    else composer.render();
     for (let i = 0; i < prewarmMeshes.length; i++) prewarmMeshes[i].visible = false;
     resetCarSignals(pools.car_silver[0]);
     resetCarSignals(pools.car_red[0]);
@@ -1128,17 +1133,40 @@ export default function AsphaltOllie({
       frames: 0,
       stallsOver50ms: 0,
       maxFrameMs: 0,
+      maxLogicMs: 0,
       maxLaneDecisionMs: 0,
       maxSignalMs: 0,
       maxHudMs: 0,
       maxRenderMs: 0,
+      maxRafMs: 0,
       winFrames: 0,
       winMaxMs: 0,
+      winMaxRafMs: 0,
       winLastTs: performance.now(),
       fps: 0,
       last1sMaxMs: 0,
+      last1sMaxRafMs: 0,
+      longTasks: 0,
+      maxLongTaskMs: 0,
       lastSlowEvent: 'none'
     };
+
+    let longTaskObs = null;
+    if (typeof PerformanceObserver !== 'undefined') {
+      try {
+        longTaskObs = new PerformanceObserver((list) => {
+          const entries = list.getEntries();
+          for (let i = 0; i < entries.length; i++) {
+            const dur = entries[i].duration;
+            perfStats.longTasks++;
+            if (dur > perfStats.maxLongTaskMs) perfStats.maxLongTaskMs = dur;
+          }
+        });
+        longTaskObs.observe({ entryTypes: ['longtask'] });
+      } catch {
+        longTaskObs = null;
+      }
+    }
 
     let rafId = 0;
     let lastTs = performance.now();
@@ -1158,7 +1186,8 @@ export default function AsphaltOllie({
       rafId = requestAnimationFrame(loop);
       try {
       const tFrame0 = performance.now();
-      const dt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+      const rafDtMs = Math.max(0, now - lastTs);
+      const dt = Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
       lastTs = now;
       let frameLaneDecisionMs = 0;
       let frameSignalMs = 0;
@@ -2277,7 +2306,9 @@ export default function AsphaltOllie({
 
       skyDome.rotation.y = -Math.PI / 2 + tNow * 0.004;
       const tRen0 = performance.now();
-      composer.render();
+      const frameLogicMs = tRen0 - tFrame0;
+      if (flags.noComposer) renderer.render(scene, camera);
+      else composer.render();
       const tEnd = performance.now();
       const frameRenderMs = tEnd - tRen0;
       const frameTotalMs = tEnd - tFrame0;
@@ -2285,15 +2316,24 @@ export default function AsphaltOllie({
       perfStats.frames++;
       perfStats.winFrames++;
       if (frameTotalMs > perfStats.winMaxMs) perfStats.winMaxMs = frameTotalMs;
-      if (frameTotalMs > 50) {
+      if (rafDtMs > perfStats.winMaxRafMs) perfStats.winMaxRafMs = rafDtMs;
+      if (rafDtMs > 50 || frameTotalMs > 50) {
         perfStats.stallsOver50ms++;
-        perfStats.lastSlowEvent = frameEvent || (frameRenderMs > 35 ? 'render' : 'cpu');
+        perfStats.lastSlowEvent = frameEvent || (frameRenderMs > 35 ? 'render' : rafDtMs > 50 ? 'raf_gap' : 'cpu');
       } else if (frameTotalMs > 35 && frameEvent) {
         perfStats.lastSlowEvent = frameEvent;
       }
       let perfDirty = perfStats.frames === 1 || perfStats.frames % 30 === 0;
       if (frameTotalMs > perfStats.maxFrameMs) {
         perfStats.maxFrameMs = frameTotalMs;
+        perfDirty = true;
+      }
+      if (frameLogicMs > perfStats.maxLogicMs) {
+        perfStats.maxLogicMs = frameLogicMs;
+        perfDirty = true;
+      }
+      if (rafDtMs > perfStats.maxRafMs && perfStats.frames > 2) {
+        perfStats.maxRafMs = rafDtMs;
         perfDirty = true;
       }
       if (frameLaneDecisionMs > perfStats.maxLaneDecisionMs) {
@@ -2316,8 +2356,10 @@ export default function AsphaltOllie({
       if (winDt >= 1000) {
         perfStats.fps = Math.round((perfStats.winFrames * 1000) / winDt);
         perfStats.last1sMaxMs = perfStats.winMaxMs;
+        perfStats.last1sMaxRafMs = perfStats.winMaxRafMs;
         perfStats.winFrames = 0;
         perfStats.winMaxMs = 0;
+        perfStats.winMaxRafMs = 0;
         perfStats.winLastTs = tEnd;
         perfDirty = true;
       }
@@ -2326,6 +2368,9 @@ export default function AsphaltOllie({
         const drawCalls = renderer.info.render.calls;
         if (canvas) {
           canvas.dataset.perfMax = perfStats.maxFrameMs.toFixed(1);
+          canvas.dataset.perfRaf = perfStats.maxRafMs.toFixed(1);
+          canvas.dataset.perfRaf1s = perfStats.last1sMaxRafMs.toFixed(1);
+          canvas.dataset.perfLogic = perfStats.maxLogicMs.toFixed(1);
           canvas.dataset.perfStalls = String(perfStats.stallsOver50ms);
           canvas.dataset.perfLane = perfStats.maxLaneDecisionMs.toFixed(2);
           canvas.dataset.perfSig = perfStats.maxSignalMs.toFixed(2);
@@ -2333,11 +2378,13 @@ export default function AsphaltOllie({
           canvas.dataset.perfRender = perfStats.maxRenderMs.toFixed(1);
           canvas.dataset.perfFps = String(perfStats.fps);
           canvas.dataset.perfDc = String(drawCalls);
+          canvas.dataset.perfLt = String(perfStats.longTasks);
+          canvas.dataset.perfLtMax = perfStats.maxLongTaskMs.toFixed(0);
           canvas.dataset.perfEvt = perfStats.lastSlowEvent;
         }
         if (perfOverlayRef.current) {
           perfOverlayRef.current.textContent =
-            `FPS:${perfStats.fps} MAX1s:${perfStats.last1sMaxMs.toFixed(1)}ms MAX:${perfStats.maxFrameMs.toFixed(1)}ms OBJ:${objCount} DC:${drawCalls} STALL:${perfStats.stallsOver50ms} EVT:${perfStats.lastSlowEvent}`;
+            `FPS:${perfStats.fps} RAF1s:${perfStats.last1sMaxRafMs.toFixed(0)}ms CPU1s:${perfStats.last1sMaxMs.toFixed(1)}ms LOG:${perfStats.maxLogicMs.toFixed(1)} REN:${perfStats.maxRenderMs.toFixed(1)} LT:${perfStats.longTasks}(${perfStats.maxLongTaskMs.toFixed(0)}ms) OBJ:${objCount} DC:${drawCalls} EVT:${perfStats.lastSlowEvent}`;
         }
       }
       } catch (err) {
@@ -2349,6 +2396,7 @@ export default function AsphaltOllie({
     return () => {
       disposed = true;
       cancelAnimationFrame(rafId);
+      if (longTaskObs) longTaskObs.disconnect();
       envRT.dispose();
       wornLineTex.dispose();
       medianCurbGeo.dispose();
@@ -2476,9 +2524,9 @@ export default function AsphaltOllie({
         {flags.isTester && (
           <div
             ref={perfOverlayRef}
-            className="pointer-events-none absolute top-11 left-3 right-3 z-20 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 border border-emerald-400/30 truncate"
+            className="pointer-events-none absolute top-11 left-3 right-3 z-20 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 border border-emerald-400/30 whitespace-normal break-words leading-tight"
           >
-            FPS:-- MAX1s:-- MAX:-- OBJ:0 DC:0 STALL:0 EVT:none
+            FPS:-- RAF1s:-- CPU1s:-- LOG:-- REN:-- LT:0(0ms) OBJ:0 DC:0 EVT:none
           </div>
         )}
 
