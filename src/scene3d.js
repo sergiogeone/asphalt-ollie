@@ -279,96 +279,112 @@ export function createSkaterModel() {
 export function createRampMesh(rampDeckMat = null) {
   const g = new THREE.Group();
 
-  // Structural dark steel/wood wedge frame on sides & back
-  const frameMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.72,
-    metalness: 0.25
-  });
-  const steelMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    roughness: 0.28,
-    metalness: 0.82
-  });
-  const deckMat =
-    rampDeckMat ||
-    new THREE.MeshStandardMaterial({ color: 0xb45309, roughness: 0.7, metalness: 0.05 });
+  if (!createRampMesh._cache) {
+    const frameMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      roughness: 0.72,
+      metalness: 0.25
+    });
+    const steelMat = new THREE.MeshStandardMaterial({
+      color: 0xcbd5e1,
+      roughness: 0.28,
+      metalness: 0.82
+    });
+    const fallbackDeckMat = new THREE.MeshStandardMaterial({
+      color: 0xb45309,
+      roughness: 0.7,
+      metalness: 0.05
+    });
+    const glowMat = new THREE.MeshStandardMaterial({
+      color: 0x38bdf8,
+      emissive: 0x0ea5e9,
+      emissiveIntensity: 1.75,
+      roughness: 0.2,
+      metalness: 0.1
+    });
 
-  // Side walls (curved profile)
-  const sideShape = new THREE.Shape();
-  sideShape.moveTo(0, 0);
-  sideShape.lineTo(3.2, 0);
-  sideShape.lineTo(3.2, 1.05);
-  for (let s = 8; s >= 0; s--) {
-    const t = s / 8;
-    sideShape.lineTo(t * 3.2, Math.pow(t, 1.25) * 1.05);
+    const sideShape = new THREE.Shape();
+    sideShape.moveTo(0, 0);
+    sideShape.lineTo(3.2, 0);
+    sideShape.lineTo(3.2, 1.05);
+    for (let s = 8; s >= 0; s--) {
+      const t = s / 8;
+      sideShape.lineTo(t * 3.2, Math.pow(t, 1.25) * 1.05);
+    }
+    sideShape.closePath();
+
+    const sideGeo = new THREE.ExtrudeGeometry(sideShape, { depth: 0.06, bevelEnabled: false });
+    sideGeo.rotateY(Math.PI / 2);
+    sideGeo.translate(0, 0, 1.6);
+
+    const deckGeo = new THREE.PlaneGeometry(0.68, 3.2, 1, 10);
+    const dPos = deckGeo.attributes.position;
+    for (let i = 0; i < dPos.count; i++) {
+      const x = dPos.getX(i);
+      const yPlane = dPos.getY(i);
+      const t = (yPlane + 1.6) / 3.2;
+      const zWorld = 1.6 - t * 3.2;
+      const yWorld = Math.pow(t, 1.25) * 1.05 + 0.01;
+      dPos.setXYZ(i, x, yWorld, zWorld);
+    }
+    deckGeo.computeVertexNormals();
+
+    createRampMesh._cache = {
+      frameMat,
+      steelMat,
+      fallbackDeckMat,
+      glowMat,
+      sideGeo,
+      backWallGeo: new THREE.BoxGeometry(0.74, 1.05, 0.08),
+      deckGeo,
+      entryPlateGeo: new THREE.BoxGeometry(0.70, 0.025, 0.24),
+      copingGeo: new THREE.CylinderGeometry(0.05, 0.05, 0.78, 12),
+      lipGlowGeo: new THREE.BoxGeometry(0.74, 0.055, 0.10),
+      entryGlowGeo: new THREE.BoxGeometry(0.72, 0.03, 0.09)
+    };
   }
-  sideShape.closePath();
 
-  const sideGeo = new THREE.ExtrudeGeometry(sideShape, { depth: 0.06, bevelEnabled: false });
-  sideGeo.rotateY(Math.PI / 2);
-  sideGeo.translate(0, 0, 1.6);
+  const c = createRampMesh._cache;
+  const deckMat = rampDeckMat || c.fallbackDeckMat;
 
-  const leftSide = new THREE.Mesh(sideGeo, frameMat);
+  const leftSide = new THREE.Mesh(c.sideGeo, c.frameMat);
   leftSide.position.x = -0.37;
   leftSide.castShadow = true;
   leftSide.receiveShadow = true;
-  const rightSide = new THREE.Mesh(sideGeo, frameMat);
+  const rightSide = new THREE.Mesh(c.sideGeo, c.frameMat);
   rightSide.position.x = 0.31;
   rightSide.castShadow = true;
   rightSide.receiveShadow = true;
   g.add(leftSide, rightSide);
 
-  // Back wall (-Z)
-  const backWall = new THREE.Mesh(new THREE.BoxGeometry(0.74, 1.05, 0.08), frameMat);
+  const backWall = new THREE.Mesh(c.backWallGeo, c.frameMat);
   backWall.position.set(0, 0.525, -1.56);
   backWall.castShadow = true;
   g.add(backWall);
 
-  // Curved UV-mapped sloped deck (v=1 at top launch lip -> yellow/black hazard stripes & yellow arrows)
-  const deckGeo = new THREE.PlaneGeometry(0.68, 3.2, 1, 10);
-  const dPos = deckGeo.attributes.position;
-  for (let i = 0; i < dPos.count; i++) {
-    const x = dPos.getX(i);
-    const yPlane = dPos.getY(i); // -1.6 (bottom entry +Z) to +1.6 (top lip -Z)
-    const t = (yPlane + 1.6) / 3.2; // 0 at entry, 1 at top
-    const zWorld = 1.6 - t * 3.2;
-    const yWorld = Math.pow(t, 1.25) * 1.05 + 0.01;
-    dPos.setXYZ(i, x, yWorld, zWorld);
-  }
-  deckGeo.computeVertexNormals();
-  const deckMesh = new THREE.Mesh(deckGeo, deckMat);
+  const deckMesh = new THREE.Mesh(c.deckGeo, deckMat);
   deckMesh.castShadow = true;
   deckMesh.receiveShadow = true;
   g.add(deckMesh);
 
-  // Brushed steel entry plate at bottom (+Z)
-  const entryPlate = new THREE.Mesh(new THREE.BoxGeometry(0.70, 0.025, 0.24), steelMat);
+  const entryPlate = new THREE.Mesh(c.entryPlateGeo, c.steelMat);
   entryPlate.position.set(0, 0.015, 1.56);
   entryPlate.rotation.x = 0.14;
   entryPlate.receiveShadow = true;
   g.add(entryPlate);
 
-  // Round brushed steel coping pipe at top launch lip (-Z)
-  const coping = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.78, 12), steelMat);
+  const coping = new THREE.Mesh(c.copingGeo, c.steelMat);
   coping.rotation.z = Math.PI / 2;
   coping.position.set(0, 1.06, -1.58);
   coping.castShadow = true;
   g.add(coping);
 
-  // Luminous emissive cyan edges so the narrow ramp is unmistakably readable as a target from afar
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: 0x38bdf8,
-    emissive: 0x0ea5e9,
-    emissiveIntensity: 1.75,
-    roughness: 0.2,
-    metalness: 0.1
-  });
-  const lipGlow = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.055, 0.10), glowMat);
+  const glowMat = c.glowMat;
+  const lipGlow = new THREE.Mesh(c.lipGlowGeo, glowMat);
   lipGlow.position.set(0, 1.07, -1.50);
   g.add(lipGlow);
 
-  const entryGlow = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.03, 0.09), glowMat);
+  const entryGlow = new THREE.Mesh(c.entryGlowGeo, glowMat);
   entryGlow.position.set(0, 0.022, 1.56);
   g.add(entryGlow);
 
@@ -436,85 +452,8 @@ export function createRoadworkMesh() {
 
 export function createCarMesh(variant = 'silver') {
   const g = new THREE.Group();
-  const bodyColor = variant === 'red' ? 0xdc2626 : 0xcbd5e1;
-  const trimColor = variant === 'red' ? 0x7f1d1d : 0x475569;
 
-  const bodyMat = new THREE.MeshPhysicalMaterial({
-    color: bodyColor,
-    roughness: 0.24,
-    metalness: 0.35,
-    clearcoat: 0.9,
-    clearcoatRoughness: 0.14
-  });
-  const trimMat = new THREE.MeshStandardMaterial({
-    color: trimColor,
-    roughness: 0.55,
-    metalness: 0.4
-  });
-  const glassMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0b1524,
-    roughness: 0.05,
-    metalness: 0.85,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.05,
-    envMapIntensity: 1.6
-  });
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.85 });
-  const lightMat = new THREE.MeshBasicMaterial({ color: 0xfde68a });
-
-  // Sculpted car body profile extruded across width
-  const profile = new THREE.Shape();
-  profile.moveTo(-1.92, 0.28);
-  profile.lineTo(1.92, 0.28);
-  profile.lineTo(1.88, 0.72);
-  profile.lineTo(0.95, 0.82);
-  profile.lineTo(0.45, 1.32);
-  profile.lineTo(-0.72, 1.32);
-  profile.lineTo(-1.38, 0.84);
-  profile.lineTo(-1.88, 0.78);
-  profile.closePath();
-
-  const bodyGeo = new THREE.ExtrudeGeometry(profile, {
-    depth: 1.84,
-    bevelEnabled: true,
-    bevelThickness: 0.08,
-    bevelSize: 0.06,
-    bevelSegments: 2
-  });
-  bodyGeo.rotateY(Math.PI / 2);
-  bodyGeo.translate(-0.92, 0, 0);
-
-  const body = new THREE.Mesh(bodyGeo, bodyMat);
-  body.castShadow = true;
-  body.receiveShadow = true;
-  g.add(body);
-
-  // Reflective windshield (+Z), rear window (-Z), and side windows
-  const windshield = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.44, 0.06), glassMat);
-  windshield.position.set(0, 1.07, 0.74);
-  windshield.rotation.x = -0.68;
-  g.add(windshield);
-
-  const rearGlass = new THREE.Mesh(new THREE.BoxGeometry(1.52, 0.42, 0.06), glassMat);
-  rearGlass.position.set(0, 1.08, -1.06);
-  rearGlass.rotation.x = 0.72;
-  g.add(rearGlass);
-
-  const sideGlass = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.36, 1.24), glassMat);
-  sideGlass.position.set(0, 1.06, -0.16);
-  g.add(sideGlass);
-
-  // Front bumper, grille & headlights (+Z)
-  const bumper = new THREE.Mesh(new THREE.BoxGeometry(1.98, 0.22, 0.2), trimMat);
-  bumper.position.set(0, 0.35, 1.9);
-  g.add(bumper);
-
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.78, 0.2, 0.08), tireMat);
-  grille.position.set(0, 0.56, 1.94);
-  g.add(grille);
-
-  if (!createCarMesh._glowTex) {
+  if (!createCarMesh._cache) {
     const gc = document.createElement('canvas');
     gc.width = 128;
     gc.height = 128;
@@ -527,73 +466,169 @@ export function createCarMesh(variant = 'silver') {
     gctx.fillStyle = rg;
     gctx.fillRect(0, 0, 128, 128);
     createCarMesh._glowTex = new THREE.CanvasTexture(gc);
+
+    const profile = new THREE.Shape();
+    profile.moveTo(-1.92, 0.28);
+    profile.lineTo(1.92, 0.28);
+    profile.lineTo(1.88, 0.72);
+    profile.lineTo(0.95, 0.82);
+    profile.lineTo(0.45, 1.32);
+    profile.lineTo(-0.72, 1.32);
+    profile.lineTo(-1.38, 0.84);
+    profile.lineTo(-1.88, 0.78);
+    profile.closePath();
+
+    const bodyGeo = new THREE.ExtrudeGeometry(profile, {
+      depth: 1.84,
+      bevelEnabled: true,
+      bevelThickness: 0.08,
+      bevelSize: 0.06,
+      bevelSegments: 2
+    });
+    bodyGeo.rotateY(Math.PI / 2);
+    bodyGeo.translate(-0.92, 0, 0);
+
+    createCarMesh._cache = {
+      bodyRed: new THREE.MeshPhysicalMaterial({
+        color: 0xdc2626,
+        roughness: 0.24,
+        metalness: 0.35,
+        clearcoat: 0.9,
+        clearcoatRoughness: 0.14
+      }),
+      bodySilver: new THREE.MeshPhysicalMaterial({
+        color: 0xcbd5e1,
+        roughness: 0.24,
+        metalness: 0.35,
+        clearcoat: 0.9,
+        clearcoatRoughness: 0.14
+      }),
+      trimRed: new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.55, metalness: 0.4 }),
+      trimSilver: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.4 }),
+      glassMat: new THREE.MeshPhysicalMaterial({
+        color: 0x0b1524,
+        roughness: 0.05,
+        metalness: 0.85,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.05,
+        envMapIntensity: 1.6
+      }),
+      tireMat: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 }),
+      rimMat: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.85 }),
+      lightMat: new THREE.MeshBasicMaterial({ color: 0xfde68a }),
+      tailLightMat: new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+      glowMat: new THREE.SpriteMaterial({
+        map: createCarMesh._glowTex,
+        color: 0xfde68a,
+        transparent: true,
+        opacity: 0.32,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      tailGlowMat: new THREE.SpriteMaterial({
+        map: createCarMesh._glowTex,
+        color: 0xef4444,
+        transparent: true,
+        opacity: 0.34,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false
+      }),
+      bodyGeo,
+      windshieldGeo: new THREE.BoxGeometry(1.56, 0.44, 0.06),
+      rearGlassGeo: new THREE.BoxGeometry(1.52, 0.42, 0.06),
+      sideGlassGeo: new THREE.BoxGeometry(1.88, 0.36, 1.24),
+      bumperGeo: new THREE.BoxGeometry(1.98, 0.22, 0.2),
+      grilleGeo: new THREE.BoxGeometry(0.78, 0.2, 0.08),
+      headlightGeo: new THREE.BoxGeometry(0.34, 0.16, 0.08),
+      rearBumperGeo: new THREE.BoxGeometry(1.94, 0.20, 0.18),
+      taillightGeo: new THREE.BoxGeometry(0.38, 0.15, 0.08),
+      mirrorGeo: new THREE.BoxGeometry(0.18, 0.12, 0.16),
+      tireGeo: new THREE.CylinderGeometry(0.32, 0.32, 0.22, 14),
+      rimGeo: new THREE.CylinderGeometry(0.18, 0.18, 0.24, 10),
+      spokeGeo: new THREE.BoxGeometry(0.25, 0.28, 0.05)
+    };
   }
-  const glowMat = new THREE.SpriteMaterial({
-    map: createCarMesh._glowTex,
-    color: 0xfde68a,
-    transparent: true,
-    opacity: 0.32,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
-  });
+
+  const c = createCarMesh._cache;
+  const bodyMat = variant === 'red' ? c.bodyRed : c.bodySilver;
+  const trimMat = variant === 'red' ? c.trimRed : c.trimSilver;
+  const glassMat = c.glassMat;
+  const tireMat = c.tireMat;
+  const rimMat = c.rimMat;
+
+  const body = new THREE.Mesh(c.bodyGeo, bodyMat);
+  body.castShadow = true;
+  body.receiveShadow = true;
+  g.add(body);
+
+  const windshield = new THREE.Mesh(c.windshieldGeo, glassMat);
+  windshield.position.set(0, 1.07, 0.74);
+  windshield.rotation.x = -0.68;
+  g.add(windshield);
+
+  const rearGlass = new THREE.Mesh(c.rearGlassGeo, glassMat);
+  rearGlass.position.set(0, 1.08, -1.06);
+  rearGlass.rotation.x = 0.72;
+  g.add(rearGlass);
+
+  const sideGlass = new THREE.Mesh(c.sideGlassGeo, glassMat);
+  sideGlass.position.set(0, 1.06, -0.16);
+  g.add(sideGlass);
+
+  const bumper = new THREE.Mesh(c.bumperGeo, trimMat);
+  bumper.position.set(0, 0.35, 1.9);
+  g.add(bumper);
+
+  const grille = new THREE.Mesh(c.grilleGeo, tireMat);
+  grille.position.set(0, 0.56, 1.94);
+  g.add(grille);
 
   for (const hx of [-0.66, 0.66]) {
-    const headlight = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.16, 0.08), lightMat);
+    const headlight = new THREE.Mesh(c.headlightGeo, c.lightMat);
     headlight.position.set(hx, 0.56, 1.94);
     g.add(headlight);
 
-    const glow = new THREE.Sprite(glowMat);
+    const glow = new THREE.Sprite(c.glowMat);
     glow.scale.set(0.55, 0.55, 1);
     glow.position.set(hx, 0.56, 2.02);
     g.add(glow);
   }
 
-  // Rear bumper & red taillights (-Z, visible on same-direction cars)
-  const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.20, 0.18), trimMat);
+  const rearBumper = new THREE.Mesh(c.rearBumperGeo, trimMat);
   rearBumper.position.set(0, 0.36, -1.90);
   g.add(rearBumper);
 
-  const tailLightMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
-  const tailGlowMat = new THREE.SpriteMaterial({
-    map: createCarMesh._glowTex,
-    color: 0xef4444,
-    transparent: true,
-    opacity: 0.34,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false
-  });
   for (const tx of [-0.66, 0.66]) {
-    const taillight = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.15, 0.08), tailLightMat);
+    const taillight = new THREE.Mesh(c.taillightGeo, c.tailLightMat);
     taillight.position.set(tx, 0.62, -1.92);
     g.add(taillight);
 
-    const tGlow = new THREE.Sprite(tailGlowMat);
+    const tGlow = new THREE.Sprite(c.tailGlowMat);
     tGlow.scale.set(0.48, 0.48, 1);
     tGlow.position.set(tx, 0.62, -2.0);
     g.add(tGlow);
   }
 
   for (const mx of [-1.04, 1.04]) {
-    const mirror = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.12, 0.16), bodyMat);
+    const mirror = new THREE.Mesh(c.mirrorGeo, bodyMat);
     mirror.position.set(mx, 0.86, 0.52);
     g.add(mirror);
   }
 
-  // 4 Spinning Wheels with alloy rims
   const wheels = [];
   for (const wx of [-0.94, 0.94]) {
     for (const wz of [-1.18, 1.18]) {
       const wheelGroup = new THREE.Group();
       wheelGroup.position.set(wx, 0.32, wz);
 
-      const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.22, 14), tireMat);
+      const tire = new THREE.Mesh(c.tireGeo, tireMat);
       tire.rotation.z = Math.PI / 2;
       tire.castShadow = true;
 
-      const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.24, 10), rimMat);
+      const rim = new THREE.Mesh(c.rimGeo, rimMat);
       rim.rotation.z = Math.PI / 2;
 
-      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.28, 0.05), trimMat);
+      const spoke = new THREE.Mesh(c.spokeGeo, trimMat);
       wheelGroup.add(tire, rim, spoke);
       g.add(wheelGroup);
       wheels.push(wheelGroup);
@@ -847,26 +882,36 @@ export function createTruckRampMesh() {
 
 export function createLowObstacleMesh() {
   const g = new THREE.Group();
-  const rimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45, metalness: 0.2 });
-  const slatMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.4, metalness: 0.5 });
-  const holeMat = new THREE.MeshBasicMaterial({ color: 0x090d16 });
+  if (!createLowObstacleMesh._cache) {
+    const slatGeos = [-0.24, -0.08, 0.08, 0.24].map((sz) => {
+      const barW = Math.sqrt(Math.max(0.1, 0.44 * 0.44 - sz * sz)) * 1.9;
+      return { sz, geo: new THREE.BoxGeometry(barW, 0.03, 0.06) };
+    });
+    createLowObstacleMesh._cache = {
+      rimMat: new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.45, metalness: 0.2 }),
+      slatMat: new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.4, metalness: 0.5 }),
+      holeMat: new THREE.MeshBasicMaterial({ color: 0x090d16 }),
+      holeGeo: new THREE.CylinderGeometry(0.46, 0.46, 0.02, 16),
+      collarGeo: new THREE.TorusGeometry(0.48, 0.06, 8, 16),
+      lidGeo: new THREE.CylinderGeometry(0.44, 0.44, 0.06, 16),
+      slatGeos
+    };
+  }
+  const c = createLowObstacleMesh._cache;
 
-  const hole = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.02, 16), holeMat);
+  const hole = new THREE.Mesh(c.holeGeo, c.holeMat);
   hole.position.y = 0.012;
-  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.48, 0.06, 8, 16), rimMat);
+  const collar = new THREE.Mesh(c.collarGeo, c.rimMat);
   collar.rotation.x = Math.PI / 2;
   collar.position.y = 0.04;
 
-  // Light-gray grate slats across the manhole opening
-  for (const sz of [-0.24, -0.08, 0.08, 0.24]) {
-    const barW = Math.sqrt(Math.max(0.1, 0.44 * 0.44 - sz * sz)) * 1.9;
-    const slat = new THREE.Mesh(new THREE.BoxGeometry(barW, 0.03, 0.06), slatMat);
+  for (const { sz, geo } of c.slatGeos) {
+    const slat = new THREE.Mesh(geo, c.slatMat);
     slat.position.set(0, 0.03, sz);
     g.add(slat);
   }
 
-  // Raised light-gray lid tilted open on one side
-  const lid = new THREE.Mesh(new THREE.CylinderGeometry(0.44, 0.44, 0.06, 16), slatMat);
+  const lid = new THREE.Mesh(c.lidGeo, c.slatMat);
   lid.position.set(0.14, 0.20, 0);
   lid.rotation.z = 0.68;
   lid.castShadow = true;
@@ -991,40 +1036,49 @@ export function createCurbSegmentMesh(isRed, length = 3.0) {
 
 export function createPuddleMesh() {
   const g = new THREE.Group();
-  const waterMat = new THREE.MeshPhysicalMaterial({
-    color: 0x0284c7,
-    emissive: 0x0369a1,
-    emissiveIntensity: 0.28,
-    roughness: 0.14,
-    metalness: 0.08,
-    clearcoat: 0.75,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 1.1,
-    transparent: true,
-    opacity: 0.90
-  });
-  const rimMat = new THREE.MeshBasicMaterial({
-    color: 0xe0f2fe,
-    transparent: true,
-    opacity: 0.78,
-    depthWrite: false
-  });
+  if (!createPuddleMesh._cache) {
+    createPuddleMesh._cache = {
+      waterMat: new THREE.MeshPhysicalMaterial({
+        color: 0x0284c7,
+        emissive: 0x0369a1,
+        emissiveIntensity: 0.28,
+        roughness: 0.14,
+        metalness: 0.08,
+        clearcoat: 0.75,
+        clearcoatRoughness: 0.08,
+        envMapIntensity: 1.1,
+        transparent: true,
+        opacity: 0.90
+      }),
+      rimMat: new THREE.MeshBasicMaterial({
+        color: 0xe0f2fe,
+        transparent: true,
+        opacity: 0.78,
+        depthWrite: false
+      }),
+      mainGeo: new THREE.CircleGeometry(1.06, 20),
+      subGeo: new THREE.CircleGeometry(0.68, 16),
+      sub2Geo: new THREE.CircleGeometry(0.48, 14),
+      rimGeo: new THREE.RingGeometry(0.95, 1.10, 24)
+    };
+  }
+  const c = createPuddleMesh._cache;
 
-  const main = new THREE.Mesh(new THREE.CircleGeometry(1.06, 20), waterMat);
+  const main = new THREE.Mesh(c.mainGeo, c.waterMat);
   main.rotation.x = -Math.PI / 2;
   main.scale.set(1.05, 0.74, 1);
   main.position.y = 0.015;
 
-  const sub = new THREE.Mesh(new THREE.CircleGeometry(0.68, 16), waterMat);
+  const sub = new THREE.Mesh(c.subGeo, c.waterMat);
   sub.rotation.x = -Math.PI / 2;
   sub.scale.set(1.1, 0.85, 1);
   sub.position.set(0.42, 0.016, 0.26);
 
-  const sub2 = new THREE.Mesh(new THREE.CircleGeometry(0.48, 14), waterMat);
+  const sub2 = new THREE.Mesh(c.sub2Geo, c.waterMat);
   sub2.rotation.x = -Math.PI / 2;
   sub2.position.set(-0.52, 0.016, -0.18);
 
-  const rim = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.10, 24), rimMat);
+  const rim = new THREE.Mesh(c.rimGeo, c.rimMat);
   rim.rotation.x = -Math.PI / 2;
   rim.scale.set(1.05, 0.74, 1);
   rim.position.y = 0.017;

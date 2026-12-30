@@ -996,6 +996,22 @@ export default function AsphaltOllie({
       depthWrite: false
     });
 
+    // Pre-warm cached obstacle/vehicle geometries, textures, and WebGL shaders at init
+    const prewarmGroup = new THREE.Group();
+    prewarmGroup.position.set(0, -50, -30);
+    prewarmGroup.add(
+      createCarMesh('silver'),
+      createCarMesh('red'),
+      createTruckRampMesh(),
+      createRampMesh(rampDeckMat),
+      createLowObstacleMesh(),
+      createPuddleMesh(),
+      new THREE.Sprite(particleMat)
+    );
+    scene.add(prewarmGroup);
+    renderer.compile(scene, camera);
+    scene.remove(prewarmGroup);
+
     let rafId = 0;
     let lastTs = performance.now();
     let hudTimer = 0;
