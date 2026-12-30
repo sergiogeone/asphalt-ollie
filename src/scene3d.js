@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import skaterGlbUrl from './assets/models/skater.glb?url';
 import palmGlbUrl from './assets/models/palm_tree.glb?url';
 
@@ -527,19 +528,31 @@ export function createCarMesh(variant = 'silver') {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       }),
-      bodyGeo,
-      windshieldGeo: new THREE.BoxGeometry(1.56, 0.44, 0.06),
-      rearGlassGeo: new THREE.BoxGeometry(1.52, 0.42, 0.06),
-      sideGlassGeo: new THREE.BoxGeometry(1.88, 0.36, 1.24),
-      bumperGeo: new THREE.BoxGeometry(1.98, 0.22, 0.2),
-      grilleGeo: new THREE.BoxGeometry(0.78, 0.2, 0.08),
-      headlightGeo: new THREE.BoxGeometry(0.34, 0.16, 0.08),
-      rearBumperGeo: new THREE.BoxGeometry(1.94, 0.20, 0.18),
-      taillightGeo: new THREE.BoxGeometry(0.38, 0.15, 0.08),
-      mirrorGeo: new THREE.BoxGeometry(0.18, 0.12, 0.16),
-      tireGeo: new THREE.CylinderGeometry(0.32, 0.32, 0.22, 14),
-      rimGeo: new THREE.CylinderGeometry(0.18, 0.18, 0.24, 10),
-      spokeGeo: new THREE.BoxGeometry(0.25, 0.28, 0.05)
+      bodyGeo: (() => {
+        const mL = new THREE.BoxGeometry(0.18, 0.12, 0.16).translate(-1.04, 0.86, 0.52).toNonIndexed();
+        const mR = new THREE.BoxGeometry(0.18, 0.12, 0.16).translate(1.04, 0.86, 0.52).toNonIndexed();
+        return mergeGeometries([bodyGeo.toNonIndexed(), mL, mR], false);
+      })(),
+      glassGeo: mergeGeometries([
+        new THREE.BoxGeometry(1.56, 0.44, 0.06).rotateX(-0.68).translate(0, 1.07, 0.74),
+        new THREE.BoxGeometry(1.52, 0.42, 0.06).rotateX(0.72).translate(0, 1.08, -1.06),
+        new THREE.BoxGeometry(1.88, 0.36, 1.24).translate(0, 1.06, -0.16)
+      ], false),
+      trimGeo: mergeGeometries([
+        new THREE.BoxGeometry(1.98, 0.22, 0.2).translate(0, 0.35, 1.9),
+        new THREE.BoxGeometry(1.94, 0.20, 0.18).translate(0, 0.36, -1.90)
+      ], false),
+      grilleGeo: new THREE.BoxGeometry(0.78, 0.2, 0.08).translate(0, 0.56, 1.94),
+      headlightsGeo: mergeGeometries([
+        new THREE.BoxGeometry(0.34, 0.16, 0.08).translate(-0.66, 0.56, 1.94),
+        new THREE.BoxGeometry(0.34, 0.16, 0.08).translate(0.66, 0.56, 1.94)
+      ], false),
+      taillightsGeo: mergeGeometries([
+        new THREE.BoxGeometry(0.38, 0.15, 0.08).translate(-0.66, 0.62, -1.92),
+        new THREE.BoxGeometry(0.38, 0.15, 0.08).translate(0.66, 0.62, -1.92)
+      ], false),
+      tireGeo: new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12).rotateZ(Math.PI / 2),
+      rimGeo: new THREE.CylinderGeometry(0.18, 0.18, 0.24, 10).rotateZ(Math.PI / 2)
     };
   }
 
@@ -555,58 +568,24 @@ export function createCarMesh(variant = 'silver') {
   body.receiveShadow = true;
   g.add(body);
 
-  const windshield = new THREE.Mesh(c.windshieldGeo, glassMat);
-  windshield.position.set(0, 1.07, 0.74);
-  windshield.rotation.x = -0.68;
-  g.add(windshield);
-
-  const rearGlass = new THREE.Mesh(c.rearGlassGeo, glassMat);
-  rearGlass.position.set(0, 1.08, -1.06);
-  rearGlass.rotation.x = 0.72;
-  g.add(rearGlass);
-
-  const sideGlass = new THREE.Mesh(c.sideGlassGeo, glassMat);
-  sideGlass.position.set(0, 1.06, -0.16);
-  g.add(sideGlass);
-
-  const bumper = new THREE.Mesh(c.bumperGeo, trimMat);
-  bumper.position.set(0, 0.35, 1.9);
-  g.add(bumper);
-
-  const grille = new THREE.Mesh(c.grilleGeo, tireMat);
-  grille.position.set(0, 0.56, 1.94);
-  g.add(grille);
+  g.add(new THREE.Mesh(c.glassGeo, glassMat));
+  g.add(new THREE.Mesh(c.trimGeo, trimMat));
+  g.add(new THREE.Mesh(c.grilleGeo, tireMat));
+  g.add(new THREE.Mesh(c.headlightsGeo, c.lightMat));
+  g.add(new THREE.Mesh(c.taillightsGeo, c.tailLightMat));
 
   for (const hx of [-0.66, 0.66]) {
-    const headlight = new THREE.Mesh(c.headlightGeo, c.lightMat);
-    headlight.position.set(hx, 0.56, 1.94);
-    g.add(headlight);
-
     const glow = new THREE.Sprite(c.glowMat);
     glow.scale.set(0.55, 0.55, 1);
     glow.position.set(hx, 0.56, 2.02);
     g.add(glow);
   }
 
-  const rearBumper = new THREE.Mesh(c.rearBumperGeo, trimMat);
-  rearBumper.position.set(0, 0.36, -1.90);
-  g.add(rearBumper);
-
   for (const tx of [-0.66, 0.66]) {
-    const taillight = new THREE.Mesh(c.taillightGeo, c.tailLightMat);
-    taillight.position.set(tx, 0.62, -1.92);
-    g.add(taillight);
-
     const tGlow = new THREE.Sprite(c.tailGlowMat);
     tGlow.scale.set(0.48, 0.48, 1);
     tGlow.position.set(tx, 0.62, -2.0);
     g.add(tGlow);
-  }
-
-  for (const mx of [-1.04, 1.04]) {
-    const mirror = new THREE.Mesh(c.mirrorGeo, bodyMat);
-    mirror.position.set(mx, 0.86, 0.52);
-    g.add(mirror);
   }
 
   const wheels = [];
@@ -616,14 +595,9 @@ export function createCarMesh(variant = 'silver') {
       wheelGroup.position.set(wx, 0.32, wz);
 
       const tire = new THREE.Mesh(c.tireGeo, tireMat);
-      tire.rotation.z = Math.PI / 2;
       tire.castShadow = false;
-
       const rim = new THREE.Mesh(c.rimGeo, rimMat);
-      rim.rotation.z = Math.PI / 2;
-
-      const spoke = new THREE.Mesh(c.spokeGeo, trimMat);
-      wheelGroup.add(tire, rim, spoke);
+      wheelGroup.add(tire, rim);
       g.add(wheelGroup);
       wheels.push(wheelGroup);
     }
@@ -639,31 +613,38 @@ export function createCarMesh(variant = 'silver') {
       opacity: 0.96,
       depthWrite: false
     });
-    createCarMesh._signalBoxGeo = new THREE.BoxGeometry(0.92, 0.48, 0.34);
+    createCarMesh._leftSignalBoxGeo = mergeGeometries([
+      new THREE.BoxGeometry(0.92, 0.48, 0.34).translate(-1.02, 0.72, -1.93),
+      new THREE.BoxGeometry(0.92, 0.48, 0.34).translate(-1.02, 0.72, 1.93)
+    ], false);
+    createCarMesh._rightSignalBoxGeo = mergeGeometries([
+      new THREE.BoxGeometry(0.92, 0.48, 0.34).translate(1.02, 0.72, -1.93),
+      new THREE.BoxGeometry(0.92, 0.48, 0.34).translate(1.02, 0.72, 1.93)
+    ], false);
   }
 
-  const leftSignals = [];
-  const rightSignals = [];
+  const lBox = new THREE.Mesh(createCarMesh._leftSignalBoxGeo, createCarMesh._amberMat);
+  lBox.visible = false;
+  const rBox = new THREE.Mesh(createCarMesh._rightSignalBoxGeo, createCarMesh._amberMat);
+  rBox.visible = false;
+  g.add(lBox, rBox);
+
+  const leftSignals = [lBox];
+  const rightSignals = [rBox];
   for (const sz of [-1.93, 1.93]) {
-    const lBox = new THREE.Mesh(createCarMesh._signalBoxGeo, createCarMesh._amberMat);
-    lBox.position.set(-1.02, 0.72, sz);
-    lBox.visible = false;
     const lGlow = new THREE.Sprite(createCarMesh._amberGlowMat);
     lGlow.scale.set(2.35, 2.35, 1);
     lGlow.position.set(-1.08, 0.72, sz + (sz > 0 ? 0.24 : -0.24));
     lGlow.visible = false;
-    g.add(lBox, lGlow);
-    leftSignals.push(lBox, lGlow);
+    g.add(lGlow);
+    leftSignals.push(lGlow);
 
-    const rBox = new THREE.Mesh(createCarMesh._signalBoxGeo, createCarMesh._amberMat);
-    rBox.position.set(1.02, 0.72, sz);
-    rBox.visible = false;
     const rGlow = new THREE.Sprite(createCarMesh._amberGlowMat);
     rGlow.scale.set(2.35, 2.35, 1);
     rGlow.position.set(1.08, 0.72, sz + (sz > 0 ? 0.24 : -0.24));
     rGlow.visible = false;
-    g.add(rBox, rGlow);
-    rightSignals.push(rBox, rGlow);
+    g.add(rGlow);
+    rightSignals.push(rGlow);
   }
 
   g.userData.signals = {

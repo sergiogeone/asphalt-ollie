@@ -191,6 +191,7 @@ export default function AsphaltOllie({
       isTester: Boolean(sp?.get('tester')),
       pr: Number.isFinite(prVal) && prVal > 0 ? prVal : 0,
       noComposer: Boolean(sp?.has('nocomposer')),
+      forceComposer: Boolean(sp?.has('composer')),
       noLaneChanges: Boolean(sp?.has('nolanechanges') || sp?.has('noLaneChange')),
       noIndicators: Boolean(sp?.has('noindicators')),
       noParticles: Boolean(sp?.has('noparticles')),
@@ -445,6 +446,8 @@ export default function AsphaltOllie({
     scene.add(dirLight);
 
     // Postprocessing: Render -> subtle half-res Bloom -> Edge Motion Blur + Vignette -> Output
+    // Bypass multi-pass EffectComposer on narrow mobile by default for smooth 60fps GPU rendering
+    const useComposer = (!isNarrowMobile && !flags.noComposer) || flags.forceComposer;
     const composer = new EffectComposer(renderer);
     composer.setPixelRatio(mobileDpr);
     composer.setSize(W, H);
@@ -1098,7 +1101,7 @@ export default function AsphaltOllie({
       }
     }
     renderer.compile(scene, camera);
-    if (flags.noComposer) renderer.render(scene, camera);
+    if (!useComposer) renderer.render(scene, camera);
     else composer.render();
     for (let i = 0; i < prewarmMeshes.length; i++) prewarmMeshes[i].visible = false;
     resetCarSignals(pools.car_silver[0]);
@@ -2307,7 +2310,7 @@ export default function AsphaltOllie({
       skyDome.rotation.y = -Math.PI / 2 + tNow * 0.004;
       const tRen0 = performance.now();
       const frameLogicMs = tRen0 - tFrame0;
-      if (flags.noComposer) renderer.render(scene, camera);
+      if (!useComposer) renderer.render(scene, camera);
       else composer.render();
       const tEnd = performance.now();
       const frameRenderMs = tEnd - tRen0;
