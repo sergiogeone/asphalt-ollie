@@ -395,7 +395,7 @@ export default function AsphaltOllie({
 
     const isNarrowMobile = typeof window !== 'undefined' && window.innerWidth < 768;
     const rawDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-    const mobileDpr = flags.pr > 0 ? Math.min(flags.pr, 1.5) : Math.min(rawDpr, isNarrowMobile ? 1.25 : 1.5);
+    const mobileDpr = flags.pr > 0 ? Math.min(flags.pr, 1.5) : (isNarrowMobile ? 1.0 : Math.min(rawDpr, 1.5));
     const renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: rawDpr < 1.5 && mobileDpr < 1.5,
@@ -1176,8 +1176,47 @@ export default function AsphaltOllie({
       particlesGroup.visible = false;
     }
 
-    let currentDpr = mobileDpr;
-    const maxTargetDpr = isNarrowMobile ? Math.min(rawDpr, 1.25) : Math.min(rawDpr, 1.5);
+    const currentDpr = mobileDpr;
+    const groundPbrs = [asphaltPbr, sandPbr, grassPbr];
+    const objEntryPool = [];
+    for (let i = 0; i < 48; i++) {
+      objEntryPool.push({
+        type: '',
+        poolKey: '',
+        dir: '',
+        x: 0,
+        z: 0,
+        halfW: 0,
+        halfD: 0,
+        dodged: false,
+        hit: false,
+        completed: false,
+        nearMissAwarded: false,
+        laneChange: false,
+        targetLaneIdx: 0,
+        signalDir: 0,
+        changeStartX: 0,
+        targetLaneX: 0,
+        signalStarted: false,
+        signalElapsed: 0,
+        changeTriggered: false,
+        changeT: 0,
+        changeDone: false,
+        mesh: null
+      });
+    }
+    const acquireObjEntry = () => (objEntryPool.length > 0 ? objEntryPool.pop() : {
+      type: '', poolKey: '', dir: '', x: 0, z: 0, halfW: 0, halfD: 0,
+      dodged: false, hit: false, completed: false, nearMissAwarded: false,
+      laneChange: false, targetLaneIdx: 0, signalDir: 0, changeStartX: 0,
+      targetLaneX: 0, signalStarted: false, signalElapsed: 0,
+      changeTriggered: false, changeT: 0, changeDone: false, mesh: null
+    });
+    const particleEntryPool = [];
+    for (let i = 0; i < 40; i++) {
+      particleEntryPool.push({ mesh: null, vx: 0, vy: 0, vz: 0, life: 0 });
+    }
+    const acquireParticleEntry = () => (particleEntryPool.length > 0 ? particleEntryPool.pop() : { mesh: null, vx: 0, vy: 0, vz: 0, life: 0 });
 
     const perfStats = {
       frames: 0,
@@ -1198,8 +1237,6 @@ export default function AsphaltOllie({
       winMaxRafMs: 0,
       winWorstCause: 'none',
       winLastTs: performance.now(),
-      win2sFrames: 0,
-      win2sLastTs: performance.now(),
       fps: 0,
       last1sMaxMs: 0,
       last1sMaxRafMs: 0,
@@ -1235,7 +1272,9 @@ export default function AsphaltOllie({
 
     let rafId = 0;
     let lastTs = performance.now();
+    let lastPerfDomTs = 0;
     let hudTimer = 0;
+    let prevFrameEvent = 'none';
     const lastHud = {
       distance: -1,
       score: -1,
@@ -1252,7 +1291,7 @@ export default function AsphaltOllie({
       try {
       const tFrame0 = performance.now();
       const rafDtMs = Math.max(0, now - lastTs);
-      const dt = rafDtMs > 100 ? 0.016 : Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
+      const dt = Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
       lastTs = now;
       let frameLaneDecisionMs = 0;
       let frameSignalMs = 0;
@@ -1298,8 +1337,7 @@ export default function AsphaltOllie({
         g.score = Math.floor(g.distance) + g.bonusPoints;
 
         hudTimer += dt;
-        const hudInterval = g.slipTimer > 0 ? 0.04 : 0.1;
-        if (hudTimer >= hudInterval) {
+        if (hudTimer >= 0.1) {
           hudTimer = 0;
           const nextDist = Math.floor(g.distance);
           const nextScore = g.score;
@@ -1342,7 +1380,7 @@ export default function AsphaltOllie({
                 signaling: nextSig
               });
               frameHudMs += performance.now() - tHud0;
-              if (frameHudMs > 12) frameEvent = 'hud';
+              if (!frameEvent) frameEvent = 'hud';
             }
           }
         }
@@ -1436,7 +1474,8 @@ export default function AsphaltOllie({
         // Scroll road segments, PBR ground textures & instanced scenery
         const scrollDz = g.speed * dt;
         const uvStep = (scrollDz * 42) / 140;
-        for (const pbr of [asphaltPbr, sandPbr, grassPbr]) {
+        for (let pi = 0; pi < groundPbrs.length; pi++) {
+          const pbr = groundPbrs[pi];
           pbr.map.offset.y = (pbr.map.offset.y + uvStep) % 1;
           pbr.normalMap.offset.y = pbr.map.offset.y;
           pbr.roughnessMap.offset.y = pbr.map.offset.y;
@@ -1471,18 +1510,26 @@ export default function AsphaltOllie({
           const starterSame = acquireMesh('car_silver');
           starterSame.position.set(LANES_X[3], 0, -125);
           starterSame.rotation.y = Math.PI;
-          g.objects.push({
-            type: 'car',
-            poolKey: 'car_silver',
-            dir: 'same',
-            x: LANES_X[3],
-            z: -125,
-            halfW: 0.64,
-            halfD: 1.85,
-            dodged: false,
-            mesh: starterSame
-          });
+          const e = acquireObjEntry();
+          e.type = 'car';
+          e.poolKey = 'car_silver';
+          e.dir = 'same';
+          e.x = LANES_X[3];
+          e.z = -125;
+          e.halfW = 0.64;
+          e.halfD = 1.85;
+          e.dodged = false;
+          e.hit = false;
+          e.completed = false;
+          e.nearMissAwarded = false;
+          e.laneChange = false;
+          e.signalStarted = false;
+          e.changeTriggered = false;
+          e.changeDone = false;
+          e.mesh = starterSame;
+          g.objects.push(e);
           g.spawnTimer = 0.35;
+          frameEvent = 'spawn_car';
         }
 
         // Spawn 4-lane traffic, puddles & distance-scheduled truck-ramps (max 1 spawn/frame, far out of view)
@@ -1553,18 +1600,24 @@ export default function AsphaltOllie({
             const laneX = LANES_X[laneIdx];
             const truckMesh = acquireMesh('truck_ramp');
             truckMesh.position.set(laneX, 0, spawnZ);
-            g.objects.push({
-              type: 'truck_ramp',
-              poolKey: 'truck_ramp',
-              dir: 'same',
-              x: laneX,
-              z: spawnZ,
-              halfW: 0.84,
-              halfD: 4.8,
-              completed: false,
-              dodged: false,
-              mesh: truckMesh
-            });
+            const e = acquireObjEntry();
+            e.type = 'truck_ramp';
+            e.poolKey = 'truck_ramp';
+            e.dir = 'same';
+            e.x = laneX;
+            e.z = spawnZ;
+            e.halfW = 0.84;
+            e.halfD = 4.8;
+            e.completed = false;
+            e.dodged = false;
+            e.hit = false;
+            e.nearMissAwarded = false;
+            e.laneChange = false;
+            e.signalStarted = false;
+            e.changeTriggered = false;
+            e.changeDone = false;
+            e.mesh = truckMesh;
+            g.objects.push(e);
             g.nextTruckDist = g.distance + 600 + Math.random() * 300;
             g.spawnTimer = 0.85;
             frameEvent = 'spawn_truck';
@@ -1588,16 +1641,24 @@ export default function AsphaltOllie({
               const laneX = LANES_X[chosenLi];
               const puddleMesh = acquireMesh('puddle');
               puddleMesh.position.set(laneX, 0, spawnZ);
-              g.objects.push({
-                type: 'puddle',
-                poolKey: 'puddle',
-                x: laneX,
-                z: spawnZ,
-                halfW: 0.95,
-                halfD: 0.95,
-                hit: false,
-                mesh: puddleMesh
-              });
+              const e = acquireObjEntry();
+              e.type = 'puddle';
+              e.poolKey = 'puddle';
+              e.dir = '';
+              e.x = laneX;
+              e.z = spawnZ;
+              e.halfW = 0.95;
+              e.halfD = 0.95;
+              e.hit = false;
+              e.dodged = false;
+              e.completed = false;
+              e.nearMissAwarded = false;
+              e.laneChange = false;
+              e.signalStarted = false;
+              e.changeTriggered = false;
+              e.changeDone = false;
+              e.mesh = puddleMesh;
+              g.objects.push(e);
               g.spawnTimer = 0.48 - density * 0.16;
               frameEvent = 'spawn_puddle';
             } else {
@@ -1623,27 +1684,30 @@ export default function AsphaltOllie({
                 g.carsSinceLaneChange = canLaneChange ? 0 : g.carsSinceLaneChange + 1;
               }
               const targetIdx = laneIdx === 2 ? 3 : 2;
-              g.objects.push({
-                type: 'car',
-                poolKey,
-                dir: 'same',
-                x: laneX,
-                z: spawnZ,
-                halfW: 0.64,
-                halfD: 1.85,
-                dodged: false,
-                laneChange: canLaneChange,
-                targetLaneIdx: targetIdx,
-                signalDir: canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0,
-                changeStartX: laneX,
-                targetLaneX: canLaneChange ? LANES_X[targetIdx] : laneX,
-                signalStarted: false,
-                signalElapsed: 0,
-                changeTriggered: false,
-                changeT: 0,
-                changeDone: false,
-                mesh: carMesh
-              });
+              const e = acquireObjEntry();
+              e.type = 'car';
+              e.poolKey = poolKey;
+              e.dir = 'same';
+              e.x = laneX;
+              e.z = spawnZ;
+              e.halfW = 0.64;
+              e.halfD = 1.85;
+              e.dodged = false;
+              e.hit = false;
+              e.completed = false;
+              e.nearMissAwarded = false;
+              e.laneChange = canLaneChange;
+              e.targetLaneIdx = targetIdx;
+              e.signalDir = canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0;
+              e.changeStartX = laneX;
+              e.targetLaneX = canLaneChange ? LANES_X[targetIdx] : laneX;
+              e.signalStarted = false;
+              e.signalElapsed = 0;
+              e.changeTriggered = false;
+              e.changeT = 0;
+              e.changeDone = false;
+              e.mesh = carMesh;
+              g.objects.push(e);
               g.spawnTimer = Math.max(0.28, 0.68 - rightPressure * 0.22 - density * 0.18);
               frameEvent = 'spawn_car';
             } else if (!oncomingNearSpawn && freeOncomingCount >= 1 && totalFree >= 2) {
@@ -1659,27 +1723,30 @@ export default function AsphaltOllie({
                 g.carsSinceLaneChange = canLaneChange ? 0 : g.carsSinceLaneChange + 1;
               }
               const targetIdx = laneIdx === 0 ? 1 : 0;
-              g.objects.push({
-                type: 'car',
-                poolKey,
-                dir: 'oncoming',
-                x: laneX,
-                z: spawnZ,
-                halfW: 0.64,
-                halfD: 1.85,
-                dodged: false,
-                laneChange: canLaneChange,
-                targetLaneIdx: targetIdx,
-                signalDir: canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0,
-                changeStartX: laneX,
-                targetLaneX: canLaneChange ? LANES_X[targetIdx] : laneX,
-                signalStarted: false,
-                signalElapsed: 0,
-                changeTriggered: false,
-                changeT: 0,
-                changeDone: false,
-                mesh: carMesh
-              });
+              const e = acquireObjEntry();
+              e.type = 'car';
+              e.poolKey = poolKey;
+              e.dir = 'oncoming';
+              e.x = laneX;
+              e.z = spawnZ;
+              e.halfW = 0.64;
+              e.halfD = 1.85;
+              e.dodged = false;
+              e.hit = false;
+              e.completed = false;
+              e.nearMissAwarded = false;
+              e.laneChange = canLaneChange;
+              e.targetLaneIdx = targetIdx;
+              e.signalDir = canLaneChange ? (targetIdx > laneIdx ? 1 : -1) : 0;
+              e.changeStartX = laneX;
+              e.targetLaneX = canLaneChange ? LANES_X[targetIdx] : laneX;
+              e.signalStarted = false;
+              e.signalElapsed = 0;
+              e.changeTriggered = false;
+              e.changeT = 0;
+              e.changeDone = false;
+              e.mesh = carMesh;
+              g.objects.push(e);
               g.spawnTimer = Math.max(0.32, 0.82 - density * 0.42);
               frameEvent = 'spawn_car';
             } else {
@@ -1804,7 +1871,11 @@ export default function AsphaltOllie({
           if (obj.z > Z_DESPAWN) {
             if (g.onTruck === obj) g.onTruck = null;
             releaseMesh(obj.poolKey, obj.mesh);
-            g.objects.splice(i, 1);
+            obj.mesh = null;
+            objEntryPool.push(obj);
+            const lastIdx = g.objects.length - 1;
+            if (i !== lastIdx) g.objects[i] = g.objects[lastIdx];
+            g.objects.pop();
             continue;
           }
 
@@ -1917,13 +1988,13 @@ export default function AsphaltOllie({
                   pm.scale.set(sSize, sSize, 1);
                   pm.position.set(g.playerX, 0.25, Z_PLAYER);
                   pm.visible = true;
-                  g.particles.push({
-                    mesh: pm,
-                    vx: (Math.random() - 0.5) * 6.5,
-                    vy: 3.5 + Math.random() * 4.5,
-                    vz: (Math.random() - 0.5) * 4.0,
-                    life: 0.48
-                  });
+                  const pt = acquireParticleEntry();
+                  pt.mesh = pm;
+                  pt.vx = (Math.random() - 0.5) * 6.5;
+                  pt.vy = 3.5 + Math.random() * 4.5;
+                  pt.vz = (Math.random() - 0.5) * 4.0;
+                  pt.life = 0.48;
+                  g.particles.push(pt);
                 }
               }
             } else if (obj.type === 'car') {
@@ -1972,7 +2043,11 @@ export default function AsphaltOllie({
           if (pt.life <= 0 || pt.mesh.position.y < 0) {
             pt.mesh.visible = false;
             particlePool.push(pt.mesh);
-            g.particles.splice(i, 1);
+            pt.mesh = null;
+            particleEntryPool.push(pt);
+            const lastPtIdx = g.particles.length - 1;
+            if (i !== lastPtIdx) g.particles[i] = g.particles[lastPtIdx];
+            g.particles.pop();
           }
         }
       } else if (g && g.status === 'crashing') {
@@ -2378,23 +2453,29 @@ export default function AsphaltOllie({
 
       perfStats.frames++;
       perfStats.winFrames++;
-      perfStats.win2sFrames++;
       perfStats.lastRenderMs = frameRenderMs;
       perfStats.lastLogicMs = frameLogicMs;
       perfStats.lastTotalMs = frameTotalMs;
       perfStats.lastCompMs = frameCompMs;
 
+      const gapCause =
+        rafDtMs > 50
+          ? (prevFrameEvent !== 'none' ? `pre:${prevFrameEvent}` : (frameRenderMs > 25 ? 'render' : 'gc_or_comp'))
+          : (frameEvent || (frameRenderMs > 25 ? 'render' : 'ok'));
+
       if (frameTotalMs > perfStats.winMaxMs) perfStats.winMaxMs = frameTotalMs;
       if (rafDtMs > perfStats.winMaxRafMs) {
         perfStats.winMaxRafMs = rafDtMs;
-        perfStats.winWorstCause = frameEvent || (frameRenderMs > 25 ? 'render' : rafDtMs > 50 ? 'raf_gap' : 'ok');
+        perfStats.winWorstCause = gapCause;
       }
       if (rafDtMs > 50 || frameTotalMs > 50) {
         perfStats.stallsOver50ms++;
-        perfStats.lastSlowEvent = frameEvent || (frameRenderMs > 25 ? 'render' : rafDtMs > 50 ? 'raf_gap' : 'cpu');
+        perfStats.lastSlowEvent = gapCause;
       } else if (frameTotalMs > 35 && frameEvent) {
         perfStats.lastSlowEvent = frameEvent;
       }
+      prevFrameEvent = frameEvent || 'none';
+
       let perfDirty = perfStats.frames === 1 || perfStats.frames % 15 === 0;
       if (frameTotalMs > perfStats.maxFrameMs) perfStats.maxFrameMs = frameTotalMs;
       if (frameLogicMs > perfStats.maxLogicMs) perfStats.maxLogicMs = frameLogicMs;
@@ -2418,29 +2499,8 @@ export default function AsphaltOllie({
         perfDirty = true;
       }
 
-      // Dynamic resolution every 2 seconds during gameplay (unless ?pr=... override is active)
-      const win2sDt = tEnd - perfStats.win2sLastTs;
-      if (win2sDt >= 2000) {
-        if (flags.pr === 0 && isPlaying) {
-          const avgFps2s = (perfStats.win2sFrames * 1000) / win2sDt;
-          let nextDpr = currentDpr;
-          if (avgFps2s < 50 && currentDpr > 1.0) {
-            nextDpr = Math.max(1.0, Math.round((currentDpr - 0.15) * 100) / 100);
-          } else if (avgFps2s >= 57 && currentDpr < maxTargetDpr) {
-            nextDpr = Math.min(maxTargetDpr, Math.round((currentDpr + 0.1) * 100) / 100);
-          }
-          if (nextDpr !== currentDpr) {
-            currentDpr = nextDpr;
-            renderer.setPixelRatio(currentDpr);
-            if (useComposer) composer.setPixelRatio(currentDpr);
-            perfDirty = true;
-          }
-        }
-        perfStats.win2sFrames = 0;
-        perfStats.win2sLastTs = tEnd;
-      }
-
-      if (perfDirty) {
+      if (flags.isTester && perfDirty && tEnd - lastPerfDomTs >= 250) {
+        lastPerfDomTs = tEnd;
         const objCount = g ? g.objects.length : 0;
         const drawCalls = renderer.info.render.calls;
         if (canvas) {
