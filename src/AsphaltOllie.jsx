@@ -217,7 +217,7 @@ export default function AsphaltOllie({
   const sceneCleanupRef = useRef(null);
 
   const pushPopup = useCallback((text, color) => {
-    if (flags.noHud) return;
+    if (flags.noHud || gameRef.current?.status !== 'playing') return;
     const id = `${Date.now()}-${Math.random()}`;
     setPopups((prev) => [...prev.slice(-3), { id, text, color }]);
     setTimeout(() => {
@@ -1087,12 +1087,12 @@ export default function AsphaltOllie({
       objectsGroup.add(m);
       return m;
     };
-    for (let i = 0; i < 18; i++) {
+    for (let i = 0; i < 22; i++) {
       pools.car_silver.push(makePooledMesh('car_silver'));
       pools.car_red.push(makePooledMesh('car_red'));
     }
-    for (let i = 0; i < 2; i++) pools.truck_ramp.push(makePooledMesh('truck_ramp'));
-    for (let i = 0; i < 10; i++) pools.puddle.push(makePooledMesh('puddle'));
+    for (let i = 0; i < 3; i++) pools.truck_ramp.push(makePooledMesh('truck_ramp'));
+    for (let i = 0; i < 14; i++) pools.puddle.push(makePooledMesh('puddle'));
 
     const resetCarSignals = (mesh) => {
       const sig = mesh.userData?.signals;
@@ -1125,7 +1125,7 @@ export default function AsphaltOllie({
       particlePool.push(sp);
     }
 
-    // Pre-compile ALL shaders & GPU pipelines (ShadowMap, RenderPass, UnrealBloomPass, SpriteMaterial, blinkers)
+    // Pre-compile ALL shaders & GPU pipelines offscreen before gameplay starts
     const prewarmMeshes = [
       pools.car_silver[0],
       pools.car_red[0],
@@ -1135,19 +1135,46 @@ export default function AsphaltOllie({
     ];
     for (let i = 0; i < prewarmMeshes.length; i++) {
       prewarmMeshes[i].visible = true;
-      prewarmMeshes[i].position.set(0, 0.25, -24);
+      prewarmMeshes[i].frustumCulled = false;
+      prewarmMeshes[i].position.set(0, 0.25, -180);
     }
     for (const carPool of [pools.car_silver[0], pools.car_red[0]]) {
       const preSig = carPool.userData?.signals;
       if (preSig) {
-        for (let i = 0; i < preSig.left.length; i++) preSig.left[i].visible = true;
-        for (let i = 0; i < preSig.right.length; i++) preSig.right[i].visible = true;
+        for (let i = 0; i < preSig.left.length; i++) {
+          preSig.left[i].visible = true;
+          preSig.left[i].frustumCulled = false;
+        }
+        for (let i = 0; i < preSig.right.length; i++) {
+          preSig.right[i].visible = true;
+          preSig.right[i].frustumCulled = false;
+        }
       }
     }
+    dummyObj.position.set(0, 0.012, -180);
+    dummyObj.rotation.set(-Math.PI / 2, 0, 0);
+    dummyObj.scale.set(1, 1, 1);
+    dummyObj.updateMatrix();
+    carShadowInstanced.setMatrixAt(0, dummyObj.matrix);
+    carShadowInstanced.count = 1;
+    carShadowInstanced.instanceMatrix.needsUpdate = true;
+
     renderer.compile(scene, camera);
     if (!useComposer) renderer.render(scene, camera);
     else composer.render();
-    for (let i = 0; i < prewarmMeshes.length; i++) prewarmMeshes[i].visible = false;
+
+    carShadowInstanced.count = 0;
+    for (let i = 0; i < prewarmMeshes.length; i++) {
+      prewarmMeshes[i].visible = false;
+      prewarmMeshes[i].frustumCulled = true;
+    }
+    for (const carPool of [pools.car_silver[0], pools.car_red[0]]) {
+      const preSig = carPool.userData?.signals;
+      if (preSig) {
+        for (let i = 0; i < preSig.left.length; i++) preSig.left[i].frustumCulled = true;
+        for (let i = 0; i < preSig.right.length; i++) preSig.right[i].frustumCulled = true;
+      }
+    }
     resetCarSignals(pools.car_silver[0]);
     resetCarSignals(pools.car_red[0]);
 
@@ -1157,6 +1184,8 @@ export default function AsphaltOllie({
         for (let i = 0; i < gCur.objects.length; i++) {
           const o = gCur.objects[i];
           if (o.poolKey && o.mesh) releaseMesh(o.poolKey, o.mesh);
+          o.mesh = null;
+          objEntryPool.push(o);
         }
         gCur.objects.length = 0;
       }
@@ -1165,6 +1194,8 @@ export default function AsphaltOllie({
           const pt = gCur.particles[i];
           pt.mesh.visible = false;
           particlePool.push(pt.mesh);
+          pt.mesh = null;
+          particleEntryPool.push(pt);
         }
         gCur.particles.length = 0;
       }
@@ -1291,7 +1322,7 @@ export default function AsphaltOllie({
       try {
       const tFrame0 = performance.now();
       const rafDtMs = Math.max(0, now - lastTs);
-      const dt = Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
+      const dt = rafDtMs > 100 ? 0.016 : Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
       lastTs = now;
       let frameLaneDecisionMs = 0;
       let frameSignalMs = 0;
@@ -1502,20 +1533,20 @@ export default function AsphaltOllie({
         updateSceneryInstances();
         updatePalmInstances();
 
-        // Stagger initial traffic: max 1 spawn per frame, far out of view (-125m)
+        // Stagger initial traffic: max 1 spawn per frame, far out of view (-145m)
         let spawnedThisFrame = false;
         if (!g.starterSpawned && !flags.noTraffic) {
           g.starterSpawned = true;
           spawnedThisFrame = true;
           const starterSame = acquireMesh('car_silver');
-          starterSame.position.set(LANES_X[3], 0, -125);
+          starterSame.position.set(LANES_X[3], 0, -145);
           starterSame.rotation.y = Math.PI;
           const e = acquireObjEntry();
           e.type = 'car';
           e.poolKey = 'car_silver';
           e.dir = 'same';
           e.x = LANES_X[3];
-          e.z = -125;
+          e.z = -145;
           e.halfW = 0.64;
           e.halfD = 1.85;
           e.dodged = false;
@@ -1882,47 +1913,6 @@ export default function AsphaltOllie({
           const hitZ = Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.52;
           const hitX = Math.abs(g.playerX - obj.x) < obj.halfW + 0.24;
 
-          // Near-miss bonus (+150, multiplier capped at x5, 5s decay):
-          // ONLY in adjacent lane: same direction (never camping still in right inner lane 2)
-          // or oncoming without median between skater and car
-          const centeredInLane =
-            Math.abs(g.playerX - LANES_X[g.lane]) < 0.35 && Math.abs(g.playerX) > 0.7;
-          const onLeftSide = g.lane <= 1 && g.playerX < -0.5;
-          const onRightSide = g.lane >= 2 && g.playerX > 0.5;
-          const activeInInnerRight = g.lane !== 2 || (g.playerLaneChanges > 0 && g.timeSinceLaneChange <= 3.0);
-          const sameSideOncoming = obj.dir === 'oncoming' && obj.x < -0.5 && onLeftSide;
-          const gapOncoming =
-            !g.hasMedianCurb &&
-            obj.dir === 'oncoming' &&
-            obj.x < -0.5 &&
-            g.lane === 2 &&
-            g.playerLaneChanges > 0 &&
-            g.timeSinceLaneChange <= 1.5;
-          const sameSideSameDir = obj.dir === 'same' && obj.x > 0.5 && onRightSide && activeInInnerRight;
-          const validNearMissSide = sameSideOncoming || gapOncoming || sameSideSameDir;
-          if (
-            centeredInLane &&
-            validNearMissSide &&
-            obj.type === 'car' &&
-            !obj.nearMissAwarded &&
-            !(hitZ && hitX) &&
-            Math.abs(obj.z - Z_PLAYER) < obj.halfD + 0.85 &&
-            Math.abs(g.playerX - obj.x) < obj.halfW + 1.75
-          ) {
-            obj.nearMissAwarded = true;
-            g.nearMissStreak = Math.min(5, (g.nearMissStreak || 0) + 1);
-            g.nearMissTimer = 5.0;
-            const mult = g.nearMissStreak;
-            const pts = 150 * mult;
-            g.bonusPoints += pts;
-            g.shake = Math.max(g.shake || 0, 0.13);
-            sfx.airDodge(mutedRef.current);
-            pushPopup(
-              mult > 1 ? `¡CASI x${mult}! +${pts}` : `¡CASI! +${pts}`,
-              mult > 1 ? '#FACC15' : '#F472B6'
-            );
-          }
-
           if (obj.type === 'truck_ramp') {
             const dxTruck = Math.abs(g.playerX - obj.x);
             const inRearRampZ = obj.z + 2.4 <= Z_PLAYER + 0.5 && obj.z + 4.9 >= Z_PLAYER - 0.5;
@@ -2028,6 +2018,48 @@ export default function AsphaltOllie({
                 sfx.crash(mutedRef.current);
                 break;
               }
+            }
+          }
+
+          // Near-miss bonus (+150, multiplier capped at x5, 5s decay) — mutually exclusive with collision:
+          // ONLY after car passes skater plane (obj.z > Z_PLAYER) in adjacent lane without colliding
+          if (g.status === 'playing' && obj.type === 'car' && !obj.nearMissAwarded && !(hitZ && hitX)) {
+            const centeredInLane =
+              Math.abs(g.playerX - LANES_X[g.lane]) < 0.35 && Math.abs(g.playerX) > 0.7;
+            const onLeftSide = g.lane <= 1 && g.playerX < -0.5;
+            const onRightSide = g.lane >= 2 && g.playerX > 0.5;
+            const activeInInnerRight = g.lane !== 2 || (g.playerLaneChanges > 0 && g.timeSinceLaneChange <= 3.0);
+            const sameSideOncoming = obj.dir === 'oncoming' && obj.x < -0.5 && onLeftSide;
+            const gapOncoming =
+              !g.hasMedianCurb &&
+              obj.dir === 'oncoming' &&
+              obj.x < -0.5 &&
+              g.lane === 2 &&
+              g.playerLaneChanges > 0 &&
+              g.timeSinceLaneChange <= 1.5;
+            const sameSideSameDir = obj.dir === 'same' && obj.x > 0.5 && onRightSide && activeInInnerRight;
+            const validNearMissSide = sameSideOncoming || gapOncoming || sameSideSameDir;
+            const dxCar = Math.abs(g.playerX - obj.x);
+            if (
+              centeredInLane &&
+              validNearMissSide &&
+              obj.z > Z_PLAYER &&
+              obj.z < obj.halfD + 0.85 &&
+              dxCar >= obj.halfW + 0.35 &&
+              dxCar < obj.halfW + 1.75
+            ) {
+              obj.nearMissAwarded = true;
+              g.nearMissStreak = Math.min(5, (g.nearMissStreak || 0) + 1);
+              g.nearMissTimer = 5.0;
+              const mult = g.nearMissStreak;
+              const pts = 150 * mult;
+              g.bonusPoints += pts;
+              g.shake = Math.max(g.shake || 0, 0.13);
+              sfx.airDodge(mutedRef.current);
+              pushPopup(
+                mult > 1 ? `¡CASI x${mult}! +${pts}` : `¡CASI! +${pts}`,
+                mult > 1 ? '#FACC15' : '#F472B6'
+              );
             }
           }
         }
@@ -2459,9 +2491,11 @@ export default function AsphaltOllie({
       perfStats.lastCompMs = frameCompMs;
 
       const gapCause =
-        rafDtMs > 50
-          ? (prevFrameEvent !== 'none' ? `pre:${prevFrameEvent}` : (frameRenderMs > 25 ? 'render' : 'gc_or_comp'))
-          : (frameEvent || (frameRenderMs > 25 ? 'render' : 'ok'));
+        rafDtMs > 50 || frameTotalMs > 50
+          ? (prevFrameEvent !== 'none' ? `pre:${prevFrameEvent}` : (frameRenderMs > 20 ? 'render' : frameLogicMs > 8 ? 'logic' : 'gc_or_comp'))
+          : rafDtMs > 22
+            ? (prevFrameEvent !== 'none' ? `pre:${prevFrameEvent}` : (frameRenderMs > 14 ? 'render' : 'raf_gap'))
+            : (frameEvent || 'ok');
 
       if (frameTotalMs > perfStats.winMaxMs) perfStats.winMaxMs = frameTotalMs;
       if (rafDtMs > perfStats.winMaxRafMs) {
