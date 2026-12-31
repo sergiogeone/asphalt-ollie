@@ -34,6 +34,29 @@ export function createContactShadow(width = 1.6, depth = 2.2) {
   return mesh;
 }
 
+export function mergeColoredGeometries(items) {
+  const geos = [];
+  for (let i = 0; i < items.length; i++) {
+    const { geo, color } = items[i];
+    const nonIdx = geo.index ? geo.toNonIndexed() : geo.clone();
+    if (!nonIdx.attributes.normal) nonIdx.computeVertexNormals();
+    const count = nonIdx.attributes.position.count;
+    const colors = new Float32Array(count * 3);
+    const c = color instanceof THREE.Color ? color : new THREE.Color(color);
+    for (let k = 0; k < count; k++) {
+      colors[k * 3] = c.r;
+      colors[k * 3 + 1] = c.g;
+      colors[k * 3 + 2] = c.b;
+    }
+    nonIdx.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    if (nonIdx.attributes.uv) nonIdx.deleteAttribute('uv');
+    geos.push(nonIdx);
+  }
+  const merged = mergeGeometries(geos, false);
+  for (let i = 0; i < geos.length; i++) geos[i].dispose();
+  return merged;
+}
+
 export async function loadGameModels(pbrMats = null) {
   const loader = new GLTFExporterSafeLoader();
   const [skaterGltf, palmGltf] = await Promise.all([
@@ -74,6 +97,52 @@ export async function loadGameModels(pbrMats = null) {
       skateWheels.push(obj);
     }
   });
+
+  // Merge non-bone descendant meshes inside each rig node into 1 vertex-colored mesh per bone
+  const sharedSkaterMat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.65,
+    metalness: 0.08
+  });
+  const rigSet = new Set(Object.values(rig));
+  skaterRoot.updateMatrixWorld(true);
+  for (const bone of Object.values(rig)) {
+    const boneInv = bone.matrixWorld.clone().invert();
+    const descendantMeshes = [];
+    const collect = (node) => {
+      for (let ci = 0; ci < node.children.length; ci++) {
+        const ch = node.children[ci];
+        if (rigSet.has(ch)) continue;
+        if (ch.isMesh && ch.geometry && !ch.name.startsWith('SkateWheel_')) {
+          descendantMeshes.push(ch);
+        } else {
+          collect(ch);
+        }
+      }
+    };
+    collect(bone);
+    if (descendantMeshes.length > 1) {
+      const items = descendantMeshes.map((m) => {
+        const g = m.geometry.clone();
+        const relMat = boneInv.clone().multiply(m.matrixWorld);
+        g.applyMatrix4(relMat);
+        const col = m.material?.color ? m.material.color : 0xffffff;
+        return { geo: g, color: col };
+      });
+      const merged = mergeColoredGeometries(items);
+      for (const it of items) it.geo.dispose();
+      if (merged) {
+        for (const m of descendantMeshes) {
+          m.parent?.remove(m);
+          m.geometry.dispose();
+        }
+        const mergedMesh = new THREE.Mesh(merged, sharedSkaterMat);
+        mergedMesh.castShadow = true;
+        mergedMesh.receiveShadow = true;
+        bone.add(mergedMesh);
+      }
+    }
+  }
 
   const palmTemplate = palmGltf.scene;
   palmTemplate.traverse((obj) => {
@@ -489,29 +558,81 @@ export function createCarMesh(variant = 'silver') {
     bodyGeo.rotateY(Math.PI / 2);
     bodyGeo.translate(-0.92, 0, 0);
 
+    const mL = new THREE.BoxGeometry(0.18, 0.12, 0.16).translate(-1.04, 0.86, 0.52);
+    const mR = new THREE.BoxGeometry(0.18, 0.12, 0.16).translate(1.04, 0.86, 0.52);
+    const fullBodyGeo = mergeGeometries([bodyGeo.toNonIndexed(), mL.toNonIndexed(), mR.toNonIndexed()], false);
+    mL.dispose();
+    mR.dispose();
+
+    const trimGeo = mergeGeometries([
+      new THREE.BoxGeometry(1.98, 0.22, 0.2).translate(0, 0.35, 1.9),
+      new THREE.BoxGeometry(1.94, 0.20, 0.18).translate(0, 0.36, -1.90)
+    ], false);
+    const grilleGeo = new THREE.BoxGeometry(0.78, 0.2, 0.08).translate(0, 0.56, 1.94);
+    const tireGeo = mergeGeometries([
+      new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10).rotateZ(Math.PI / 2).translate(-0.94, 0.32, -1.18),
+      new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10).rotateZ(Math.PI / 2).translate(-0.94, 0.32, 1.18),
+      new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10).rotateZ(Math.PI / 2).translate(0.94, 0.32, -1.18),
+      new THREE.CylinderGeometry(0.32, 0.32, 0.22, 10).rotateZ(Math.PI / 2).translate(0.94, 0.32, 1.18)
+    ], false);
+    const rimGeo = mergeGeometries([
+      new THREE.CylinderGeometry(0.18, 0.18, 0.24, 8).rotateZ(Math.PI / 2).translate(-0.94, 0.32, -1.18),
+      new THREE.CylinderGeometry(0.18, 0.18, 0.24, 8).rotateZ(Math.PI / 2).translate(-0.94, 0.32, 1.18),
+      new THREE.CylinderGeometry(0.18, 0.18, 0.24, 8).rotateZ(Math.PI / 2).translate(0.94, 0.32, -1.18),
+      new THREE.CylinderGeometry(0.18, 0.18, 0.24, 8).rotateZ(Math.PI / 2).translate(0.94, 0.32, 1.18)
+    ], false);
+
+    const glassGeo = mergeGeometries([
+      new THREE.BoxGeometry(1.56, 0.44, 0.06).rotateX(-0.68).translate(0, 1.07, 0.74),
+      new THREE.BoxGeometry(1.52, 0.42, 0.06).rotateX(0.72).translate(0, 1.08, -1.06),
+      new THREE.BoxGeometry(1.88, 0.36, 1.24).translate(0, 1.06, -0.16)
+    ], false);
+
+    const solidRedGeo = mergeColoredGeometries([
+      { geo: fullBodyGeo, color: 0xdc2626 },
+      { geo: trimGeo, color: 0x7f1d1d },
+      { geo: grilleGeo, color: 0x111827 },
+      { geo: tireGeo, color: 0x111827 },
+      { geo: rimGeo, color: 0xe2e8f0 },
+      { geo: glassGeo, color: 0x0b1524 }
+    ]);
+    const solidSilverGeo = mergeColoredGeometries([
+      { geo: fullBodyGeo, color: 0xcbd5e1 },
+      { geo: trimGeo, color: 0x475569 },
+      { geo: grilleGeo, color: 0x111827 },
+      { geo: tireGeo, color: 0x111827 },
+      { geo: rimGeo, color: 0xe2e8f0 },
+      { geo: glassGeo, color: 0x0b1524 }
+    ]);
+    fullBodyGeo.dispose();
+    trimGeo.dispose();
+    grilleGeo.dispose();
+    tireGeo.dispose();
+    rimGeo.dispose();
+    glassGeo.dispose();
+
+    const hlGeo = mergeGeometries([
+      new THREE.BoxGeometry(0.34, 0.16, 0.08).translate(-0.66, 0.56, 1.94),
+      new THREE.BoxGeometry(0.34, 0.16, 0.08).translate(0.66, 0.56, 1.94)
+    ], false);
+    const tlGeo = mergeGeometries([
+      new THREE.BoxGeometry(0.38, 0.15, 0.08).translate(-0.66, 0.62, -1.92),
+      new THREE.BoxGeometry(0.38, 0.15, 0.08).translate(0.66, 0.62, -1.92)
+    ], false);
+    const lightsGeo = mergeColoredGeometries([
+      { geo: hlGeo, color: 0xfde68a },
+      { geo: tlGeo, color: 0xef4444 }
+    ]);
+    hlGeo.dispose();
+    tlGeo.dispose();
+
     createCarMesh._cache = {
-      bodyRed: new THREE.MeshStandardMaterial({
-        color: 0xdc2626,
-        roughness: 0.20,
-        metalness: 0.38
+      solidMat: new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.28,
+        metalness: 0.35
       }),
-      bodySilver: new THREE.MeshStandardMaterial({
-        color: 0xcbd5e1,
-        roughness: 0.20,
-        metalness: 0.38
-      }),
-      trimRed: new THREE.MeshStandardMaterial({ color: 0x7f1d1d, roughness: 0.55, metalness: 0.4 }),
-      trimSilver: new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.55, metalness: 0.4 }),
-      glassMat: new THREE.MeshStandardMaterial({
-        color: 0x0b1524,
-        roughness: 0.08,
-        metalness: 0.85,
-        envMapIntensity: 1.35
-      }),
-      tireMat: new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 }),
-      rimMat: new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.2, metalness: 0.85 }),
-      lightMat: new THREE.MeshBasicMaterial({ color: 0xfde68a }),
-      tailLightMat: new THREE.MeshBasicMaterial({ color: 0xef4444 }),
+      lightsMat: new THREE.MeshBasicMaterial({ vertexColors: true }),
       glowMat: new THREE.SpriteMaterial({
         map: createCarMesh._glowTex,
         color: 0xfde68a,
@@ -528,82 +649,20 @@ export function createCarMesh(variant = 'silver') {
         blending: THREE.AdditiveBlending,
         depthWrite: false
       }),
-      bodyGeo: (() => {
-        const mL = new THREE.BoxGeometry(0.18, 0.12, 0.16).translate(-1.04, 0.86, 0.52).toNonIndexed();
-        const mR = new THREE.BoxGeometry(0.18, 0.12, 0.16).translate(1.04, 0.86, 0.52).toNonIndexed();
-        return mergeGeometries([bodyGeo.toNonIndexed(), mL, mR], false);
-      })(),
-      glassGeo: mergeGeometries([
-        new THREE.BoxGeometry(1.56, 0.44, 0.06).rotateX(-0.68).translate(0, 1.07, 0.74),
-        new THREE.BoxGeometry(1.52, 0.42, 0.06).rotateX(0.72).translate(0, 1.08, -1.06),
-        new THREE.BoxGeometry(1.88, 0.36, 1.24).translate(0, 1.06, -0.16)
-      ], false),
-      trimGeo: mergeGeometries([
-        new THREE.BoxGeometry(1.98, 0.22, 0.2).translate(0, 0.35, 1.9),
-        new THREE.BoxGeometry(1.94, 0.20, 0.18).translate(0, 0.36, -1.90)
-      ], false),
-      grilleGeo: new THREE.BoxGeometry(0.78, 0.2, 0.08).translate(0, 0.56, 1.94),
-      headlightsGeo: mergeGeometries([
-        new THREE.BoxGeometry(0.34, 0.16, 0.08).translate(-0.66, 0.56, 1.94),
-        new THREE.BoxGeometry(0.34, 0.16, 0.08).translate(0.66, 0.56, 1.94)
-      ], false),
-      taillightsGeo: mergeGeometries([
-        new THREE.BoxGeometry(0.38, 0.15, 0.08).translate(-0.66, 0.62, -1.92),
-        new THREE.BoxGeometry(0.38, 0.15, 0.08).translate(0.66, 0.62, -1.92)
-      ], false),
-      tireGeo: new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12).rotateZ(Math.PI / 2),
-      rimGeo: new THREE.CylinderGeometry(0.18, 0.18, 0.24, 10).rotateZ(Math.PI / 2)
+      solidRedGeo,
+      solidSilverGeo,
+      lightsGeo
     };
   }
 
   const c = createCarMesh._cache;
-  const bodyMat = variant === 'red' ? c.bodyRed : c.bodySilver;
-  const trimMat = variant === 'red' ? c.trimRed : c.trimSilver;
-  const glassMat = c.glassMat;
-  const tireMat = c.tireMat;
-  const rimMat = c.rimMat;
-
-  const body = new THREE.Mesh(c.bodyGeo, bodyMat);
+  const body = new THREE.Mesh(variant === 'red' ? c.solidRedGeo : c.solidSilverGeo, c.solidMat);
   body.castShadow = true;
   body.receiveShadow = true;
   g.userData.bodyMesh = body;
   g.add(body);
 
-  g.add(new THREE.Mesh(c.glassGeo, glassMat));
-  g.add(new THREE.Mesh(c.trimGeo, trimMat));
-  g.add(new THREE.Mesh(c.grilleGeo, tireMat));
-  g.add(new THREE.Mesh(c.headlightsGeo, c.lightMat));
-  g.add(new THREE.Mesh(c.taillightsGeo, c.tailLightMat));
-
-  for (const hx of [-0.66, 0.66]) {
-    const glow = new THREE.Sprite(c.glowMat);
-    glow.scale.set(0.55, 0.55, 1);
-    glow.position.set(hx, 0.56, 2.02);
-    g.add(glow);
-  }
-
-  for (const tx of [-0.66, 0.66]) {
-    const tGlow = new THREE.Sprite(c.tailGlowMat);
-    tGlow.scale.set(0.48, 0.48, 1);
-    tGlow.position.set(tx, 0.62, -2.0);
-    g.add(tGlow);
-  }
-
-  const wheels = [];
-  for (const wx of [-0.94, 0.94]) {
-    for (const wz of [-1.18, 1.18]) {
-      const wheelGroup = new THREE.Group();
-      wheelGroup.position.set(wx, 0.32, wz);
-
-      const tire = new THREE.Mesh(c.tireGeo, tireMat);
-      tire.castShadow = false;
-      const rim = new THREE.Mesh(c.rimGeo, rimMat);
-      wheelGroup.add(tire, rim);
-      g.add(wheelGroup);
-      wheels.push(wheelGroup);
-    }
-  }
-  g.userData.wheels = wheels;
+  g.add(new THREE.Mesh(c.lightsGeo, c.lightsMat));
 
   if (!createCarMesh._amberMat) {
     createCarMesh._amberMat = new THREE.MeshBasicMaterial({ color: 0xff8c00 });
@@ -652,10 +711,6 @@ export function createCarMesh(variant = 'silver') {
     left: leftSignals,
     right: rightSignals
   };
-
-  // Contact shadow
-  const shadow = createContactShadow(2.1, 4.3);
-  g.add(shadow);
 
   // Occupy ~0.58 of a 2.2m lane (1.31m mirrors / 1.22m wheels) so cars pass ramps & guardrails with clear margin
   g.scale.x = 0.58;

@@ -16,6 +16,7 @@ import {
   ROAD_HALF_W,
   createBushMesh,
   createCarMesh,
+  createContactShadow,
   createCurbSegmentMesh,
   createPalmTreeMesh,
   createPuddleMesh,
@@ -24,7 +25,8 @@ import {
   createStreetlightMesh,
   createTruckRampMesh,
   createUtilityPoleMesh,
-  loadGameModels
+  loadGameModels,
+  mergeColoredGeometries
 } from './scene3d';
 import {
   applyAntiTilingVariation,
@@ -196,6 +198,7 @@ export default function AsphaltOllie({
       noIndicators: Boolean(sp?.has('noindicators')),
       noParticles: Boolean(sp?.has('noparticles')),
       noShadows: Boolean(sp?.has('noshadows')),
+      forceShadows: Boolean(sp?.has('shadows')),
       noAudio: Boolean(sp?.has('noaudio')),
       noHud: Boolean(sp?.has('nohud')),
       noTraffic: Boolean(sp?.has('notraffic'))
@@ -403,7 +406,8 @@ export default function AsphaltOllie({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.shadowMap.enabled = !flags.noShadows;
+    const useShadows = (!isNarrowMobile && !flags.noShadows) || flags.forceShadows;
+    renderer.shadowMap.enabled = useShadows;
     renderer.shadowMap.type = isNarrowMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
     const scene = new THREE.Scene();
@@ -431,7 +435,7 @@ export default function AsphaltOllie({
 
     const dirLight = new THREE.DirectionalLight(0xffcb7d, 1.9);
     dirLight.position.set(24, 10.5, -14);
-    dirLight.castShadow = !flags.noShadows;
+    dirLight.castShadow = useShadows;
     dirLight.shadow.mapSize.width = isNarrowMobile ? 512 : 1024;
     dirLight.shadow.mapSize.height = isNarrowMobile ? 512 : 1024;
     dirLight.shadow.camera.near = 2;
@@ -694,14 +698,15 @@ export default function AsphaltOllie({
     }
     leafInstanced.instanceMatrix.needsUpdate = true;
 
-    // Guardrails (Left & Right)
+    // Guardrails (Left & Right merged into 1 draw call)
     const railMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.35, metalness: 0.6 });
-    for (const rx of [-ROAD_HALF_W - 0.55, ROAD_HALF_W + 0.55]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.22, 170), railMat);
-      rail.position.set(rx, 0.55, -67);
-      rail.castShadow = false;
-      scene.add(rail);
-    }
+    const railGeo = mergeGeometries([
+      new THREE.BoxGeometry(0.14, 0.22, 170).translate(-ROAD_HALF_W - 0.55, 0.55, -67),
+      new THREE.BoxGeometry(0.14, 0.22, 170).translate(ROAD_HALF_W + 0.55, 0.55, -67)
+    ], false);
+    const rail = new THREE.Mesh(railGeo, railMat);
+    rail.castShadow = false;
+    scene.add(rail);
 
     // Narrow median with continuous low curb (x=0) interrupted by ~10.4m crossing gaps every ~104m
     const SEGMENT_COUNT = 26;
@@ -887,51 +892,88 @@ export default function AsphaltOllie({
     };
     updateRoadInstances();
 
-    // Scenery pool (Instanced glTF Palms, Streetlights, Road Signs, Utility Poles, Bushes)
-    const sceneryPool = [];
+    // Scenery InstancedMeshes (bushes, streetlights, road signs, utility poles) + Instanced glTF Palms
+    const sceneryZ = [];
     const palmSlots = [];
+    const bushSlots = [];
+    const lightSlots = [];
+    const signSpeedSlots = [];
+    const signCautionSlots = [];
+    const poleSlots = [];
     const SCENERY_COUNT = 12;
     const SCENERY_SPACING = 10.5;
     for (let i = 0; i < SCENERY_COUNT; i++) {
-      const z = 6 - i * SCENERY_SPACING;
-      const group = new THREE.Group();
-      group.position.z = z;
-
-      const rightPalm = createPalmTreeMesh(1, palmPbrMats);
-      rightPalm.position.set(ROAD_HALF_W + 2.35, 0, 0);
-      group.add(rightPalm);
-      palmSlots.push({ group, mesh: rightPalm, x: ROAD_HALF_W + 2.35, side: 1 });
-
-      const bush = createBushMesh();
-      bush.position.set(ROAD_HALF_W + 1.4, 0, -3.5);
-      group.add(bush);
-
+      sceneryZ.push(6 - i * SCENERY_SPACING);
+      palmSlots.push({ segIdx: i, x: ROAD_HALF_W + 2.35, side: 1 });
+      bushSlots.push({ segIdx: i, x: ROAD_HALF_W + 1.4, dz: -3.5 });
       if (i % 2 === 0) {
-        const streetlight = createStreetlightMesh(1);
-        streetlight.position.set(ROAD_HALF_W + 0.85, 0, -1.2);
-        group.add(streetlight);
+        lightSlots.push({ segIdx: i, x: ROAD_HALF_W + 0.85, dz: -1.2 });
       } else {
-        const leftPalm = createPalmTreeMesh(-1, palmPbrMats);
-        leftPalm.position.set(-ROAD_HALF_W - 2.55, 0, 0);
-        group.add(leftPalm);
-        palmSlots.push({ group, mesh: leftPalm, x: -ROAD_HALF_W - 2.55, side: -1 });
+        palmSlots.push({ segIdx: i, x: -ROAD_HALF_W - 2.55, side: -1 });
       }
-
       if (i % 3 === 0) {
-        const sign = createRoadSignMesh(i % 6 === 0 ? 'speed' : 'caution');
-        sign.position.set(ROAD_HALF_W + 0.95, 0, -4.8);
-        group.add(sign);
+        if (i % 6 === 0) signSpeedSlots.push({ segIdx: i, x: ROAD_HALF_W + 0.95, dz: -4.8 });
+        else signCautionSlots.push({ segIdx: i, x: ROAD_HALF_W + 0.95, dz: -4.8 });
       }
-
       if (i % 4 === 1) {
-        const pole = createUtilityPoleMesh();
-        pole.position.set(ROAD_HALF_W + 3.8, 0, -2.0);
-        group.add(pole);
+        poleSlots.push({ segIdx: i, x: ROAD_HALF_W + 3.8, dz: -2.0 });
       }
-
-      scene.add(group);
-      sceneryPool.push(group);
     }
+
+    const sceneryInstancedEntries = [];
+    const sharedSceneryMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.65,
+      metalness: 0.15
+    });
+    const registerInstancedProp = (template, slots) => {
+      if (!template || slots.length === 0) return;
+      template.updateMatrixWorld(true);
+      const items = [];
+      template.traverse((obj) => {
+        if (obj.isMesh && obj.geometry) {
+          const gClone = obj.geometry.clone();
+          gClone.applyMatrix4(obj.matrixWorld);
+          const col = obj.material?.color ? obj.material.color : 0xffffff;
+          items.push({ geo: gClone, color: col });
+        }
+      });
+      const merged = mergeColoredGeometries(items);
+      for (const it of items) it.geo.dispose();
+      if (!merged) return;
+      const im = new THREE.InstancedMesh(merged, sharedSceneryMat, slots.length);
+      im.castShadow = false;
+      im.receiveShadow = false;
+      im.frustumCulled = false;
+      scene.add(im);
+      sceneryInstancedEntries.push({ slots, meshes: [im] });
+    };
+
+    registerInstancedProp(createBushMesh(), bushSlots);
+    registerInstancedProp(createStreetlightMesh(1), lightSlots);
+    registerInstancedProp(createRoadSignMesh('speed'), signSpeedSlots);
+    registerInstancedProp(createRoadSignMesh('caution'), signCautionSlots);
+    registerInstancedProp(createUtilityPoleMesh(), poleSlots);
+
+    const updateSceneryInstances = () => {
+      for (let ei = 0; ei < sceneryInstancedEntries.length; ei++) {
+        const { slots, meshes } = sceneryInstancedEntries[ei];
+        for (let si = 0; si < slots.length; si++) {
+          const sl = slots[si];
+          dummyObj.position.set(sl.x, 0, sceneryZ[sl.segIdx] + sl.dz);
+          dummyObj.rotation.set(0, 0, 0);
+          dummyObj.scale.set(1, 1, 1);
+          dummyObj.updateMatrix();
+          for (let mi = 0; mi < meshes.length; mi++) {
+            meshes[mi].setMatrixAt(si, dummyObj.matrix);
+          }
+        }
+        for (let mi = 0; mi < meshes.length; mi++) {
+          meshes[mi].instanceMatrix.needsUpdate = true;
+        }
+      }
+    };
+    updateSceneryInstances();
 
     // Skater (starts with procedural fallback, swaps in detailed animated glTF skater.glb)
     let skaterModel = createSkaterModel();
@@ -943,7 +985,7 @@ export default function AsphaltOllie({
       if (palmInstancedMeshes.length === 0) return;
       for (let i = 0; i < palmSlots.length; i++) {
         const slot = palmSlots[i];
-        dummyObj.position.set(slot.x, 0, slot.group.position.z);
+        dummyObj.position.set(slot.x, 0, sceneryZ[slot.segIdx]);
         dummyObj.rotation.set(0, 0, 0);
         dummyObj.scale.set(slot.side < 0 ? -1 : 1, 1, 1);
         dummyObj.updateMatrix();
@@ -991,10 +1033,6 @@ export default function AsphaltOllie({
           palmInstancedMeshes.push(im);
         }
 
-        for (const slot of palmSlots) {
-          slot.group.remove(slot.mesh);
-          slot.mesh = null;
-        }
         updatePalmInstances();
         renderer.compile(scene, camera);
       })
@@ -1005,6 +1043,11 @@ export default function AsphaltOllie({
     // Dynamic obstacle & particle groups
     const objectsGroup = new THREE.Group();
     scene.add(objectsGroup);
+    const carShadowProto = createContactShadow(1.22, 4.3);
+    const carShadowInstanced = new THREE.InstancedMesh(carShadowProto.geometry, carShadowProto.material, 40);
+    carShadowInstanced.count = 0;
+    carShadowInstanced.frustumCulled = false;
+    scene.add(carShadowInstanced);
     const particlesGroup = new THREE.Group();
     scene.add(particlesGroup);
 
@@ -1044,7 +1087,7 @@ export default function AsphaltOllie({
       objectsGroup.add(m);
       return m;
     };
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 18; i++) {
       pools.car_silver.push(makePooledMesh('car_silver'));
       pools.car_red.push(makePooledMesh('car_red'));
     }
@@ -1209,7 +1252,7 @@ export default function AsphaltOllie({
       try {
       const tFrame0 = performance.now();
       const rafDtMs = Math.max(0, now - lastTs);
-      const dt = Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
+      const dt = rafDtMs > 100 ? 0.016 : Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
       lastTs = now;
       let frameLaneDecisionMs = 0;
       let frameSignalMs = 0;
@@ -1411,68 +1454,44 @@ export default function AsphaltOllie({
         g.hasMedianCurb = curbAtZero;
         updateRoadInstances();
 
-        for (let si = 0; si < sceneryPool.length; si++) {
-          const sc = sceneryPool[si];
-          sc.position.z += scrollDz;
-          if (sc.position.z > 4.2) {
-            sc.position.z -= SCENERY_COUNT * SCENERY_SPACING;
-          }
-          const near = !isNarrowMobile && !flags.noShadows && sc.position.z > -26;
-          if (sc.userData.nearShadow !== near) {
-            sc.userData.nearShadow = near;
-            if (!sc.userData.shadowMeshes) {
-              const list = [];
-              sc.traverse((m) => {
-                if (m.isMesh) list.push(m);
-              });
-              sc.userData.shadowMeshes = list;
-            }
-            const sm = sc.userData.shadowMeshes;
-            for (let mi = 0; mi < sm.length; mi++) sm[mi].castShadow = near;
+        for (let si = 0; si < SCENERY_COUNT; si++) {
+          sceneryZ[si] += scrollDz;
+          if (sceneryZ[si] > 4.2) {
+            sceneryZ[si] -= SCENERY_COUNT * SCENERY_SPACING;
           }
         }
+        updateSceneryInstances();
         updatePalmInstances();
 
-        // Pre-spawn initial traffic so first encounters happen around 50-80m
+        // Stagger initial traffic: max 1 spawn per frame, far out of view (-125m)
+        let spawnedThisFrame = false;
         if (!g.starterSpawned && !flags.noTraffic) {
           g.starterSpawned = true;
+          spawnedThisFrame = true;
           const starterSame = acquireMesh('car_silver');
-          starterSame.position.set(LANES_X[3], 0, -46);
+          starterSame.position.set(LANES_X[3], 0, -125);
           starterSame.rotation.y = Math.PI;
           g.objects.push({
             type: 'car',
             poolKey: 'car_silver',
             dir: 'same',
             x: LANES_X[3],
-            z: -46,
+            z: -125,
             halfW: 0.64,
             halfD: 1.85,
             dodged: false,
             mesh: starterSame
           });
-
-          const starterOncoming = acquireMesh('car_red');
-          starterOncoming.position.set(LANES_X[0], 0, -76);
-          g.objects.push({
-            type: 'car',
-            poolKey: 'car_red',
-            dir: 'oncoming',
-            x: LANES_X[0],
-            z: -76,
-            halfW: 0.64,
-            halfD: 1.85,
-            dodged: false,
-            mesh: starterOncoming
-          });
+          g.spawnTimer = 0.35;
         }
 
-        // Spawn 4-lane traffic, puddles & distance-scheduled truck-ramps
+        // Spawn 4-lane traffic, puddles & distance-scheduled truck-ramps (max 1 spawn/frame, far out of view)
         // Density keeps rising past the 1750m speed ceiling; rightPressure ramps early so camping right crashes <800m
         const density = Math.min(1, g.distance / 2800);
         const rightPressure = Math.min(1, g.distance / 900);
-        const spawnZ = -(95 + Math.max(0, g.speed - 19) * 1.45);
+        const spawnZ = -(145 + Math.max(0, g.speed - 19) * 1.45);
         g.spawnTimer -= dt;
-        if (g.spawnTimer <= 0) {
+        if (!spawnedThisFrame && g.spawnTimer <= 0) {
           let b0 = false, b1 = false, b2 = false, b3 = false;
           let p0 = false, p1 = false, p2 = false, p3 = false;
           let puddleNearCount = 0;
@@ -1992,6 +2011,24 @@ export default function AsphaltOllie({
         }
       }
 
+      if (g && (g.status === 'playing' || g.status === 'crashing')) {
+        let carShadowIdx = 0;
+        for (let i = 0; i < g.objects.length && carShadowIdx < 40; i++) {
+          const o = g.objects[i];
+          if (o.type === 'car') {
+            dummyObj.position.set(o.x, 0.012, o.z);
+            dummyObj.rotation.set(-Math.PI / 2, 0, 0);
+            dummyObj.scale.set(1, 1, 1);
+            dummyObj.updateMatrix();
+            carShadowInstanced.setMatrixAt(carShadowIdx++, dummyObj.matrix);
+          }
+        }
+        carShadowInstanced.count = carShadowIdx;
+        if (carShadowIdx > 0) carShadowInstanced.instanceMatrix.needsUpdate = true;
+      } else {
+        carShadowInstanced.count = 0;
+      }
+
       // Animation states: cruise (bent knees + arm sway), push (ground-touching on speed change), carve, & ollie
       const px = g ? g.playerX : 0;
       const py = g ? g.playerY : 0;
@@ -2470,6 +2507,16 @@ export default function AsphaltOllie({
       curbWhiteProto.geometry.dispose();
       curbWhiteProto.material.dispose();
       curbWhiteInstanced.dispose();
+      carShadowProto.geometry.dispose();
+      carShadowProto.material.dispose();
+      carShadowInstanced.dispose();
+      for (const ei of sceneryInstancedEntries) {
+        for (const im of ei.meshes) {
+          im.geometry.dispose();
+          im.material?.dispose?.();
+          im.dispose();
+        }
+      }
       for (const im of palmInstancedMeshes) {
         im.geometry.dispose();
         im.dispose();
