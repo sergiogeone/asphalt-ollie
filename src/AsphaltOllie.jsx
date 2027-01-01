@@ -189,22 +189,41 @@ export default function AsphaltOllie({
   if (!urlFlags.current) {
     const sp = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
     const prVal = Number(sp?.get('pr'));
+    const isBare = sp?.get('bare') === '1';
+    const bareHud = sp?.get('hud') === '1';
+    const bareShadows = sp?.get('shadows') === '1';
+    const bareAudio = sp?.get('audio') === '1';
+    const barePage = sp?.get('page') === '1';
+    const bareParticles = sp?.get('particles') === '1';
+    let modeLabel = 'normal';
+    if (isBare) {
+      const parts = ['bare'];
+      if (bareHud) parts.push('hud');
+      if (bareShadows) parts.push('shadows');
+      if (bareAudio) parts.push('audio');
+      if (barePage) parts.push('page');
+      if (bareParticles) parts.push('particles');
+      modeLabel = parts.join('+');
+    }
     urlFlags.current = {
-      isTester: Boolean(sp?.get('tester')),
-      pr: Number.isFinite(prVal) && prVal > 0 ? prVal : 0,
-      noComposer: Boolean(sp?.has('nocomposer')),
-      forceComposer: Boolean(sp?.has('composer')),
+      isTester: Boolean(sp?.get('tester')) || isBare,
+      isBare,
+      modeLabel,
+      pr: isBare ? 1 : (Number.isFinite(prVal) && prVal > 0 ? prVal : 0),
+      noComposer: isBare || Boolean(sp?.has('nocomposer')),
+      forceComposer: !isBare && Boolean(sp?.has('composer')),
       noLaneChanges: Boolean(sp?.has('nolanechanges') || sp?.has('noLaneChange')),
       noIndicators: Boolean(sp?.has('noindicators')),
-      noParticles: Boolean(sp?.has('noparticles')),
-      noShadows: Boolean(sp?.has('noshadows')),
-      forceShadows: Boolean(sp?.has('shadows')),
-      noAudio: Boolean(sp?.has('noaudio')),
-      noHud: Boolean(sp?.has('nohud')),
+      noParticles: isBare ? !bareParticles : Boolean(sp?.has('noparticles')),
+      noShadows: isBare ? !bareShadows : Boolean(sp?.has('noshadows')),
+      forceShadows: isBare ? bareShadows : Boolean(sp?.has('shadows')),
+      noAudio: isBare ? !bareAudio : Boolean(sp?.has('noaudio')),
+      noHud: isBare ? !bareHud : Boolean(sp?.has('nohud')),
       noTraffic: Boolean(sp?.has('notraffic'))
     };
   }
   const flags = urlFlags.current;
+  const [diagSummary, setDiagSummary] = useState(() => ({ mode: flags.modeLabel, worstMs: 0, over50Count: 0 }));
 
   useEffect(() => {
     mutedRef.current = muted || flags.noAudio;
@@ -277,7 +296,9 @@ export default function AsphaltOllie({
       spawnTimer: 0.35,
       objects: [],
       particles: [],
-      lastSameLane: 2
+      lastSameLane: 2,
+      runWorstRafMs: 0,
+      runOver50Count: 0
     };
     setHud({ distance: 0, score: 0, speedKmh: 30, slowed: false, slipRatio: 0, laneChanges: 0, signaling: 0 });
     setPopups([]);
@@ -406,7 +427,9 @@ export default function AsphaltOllie({
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.1;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
-    const useShadows = (!isNarrowMobile && !flags.noShadows) || flags.forceShadows;
+    const useShadows = flags.isBare
+      ? flags.forceShadows
+      : ((!isNarrowMobile && !flags.noShadows) || flags.forceShadows);
     renderer.shadowMap.enabled = useShadows;
     renderer.shadowMap.type = isNarrowMobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 
@@ -1249,6 +1272,12 @@ export default function AsphaltOllie({
     }
     const acquireParticleEntry = () => (particleEntryPool.length > 0 ? particleEntryPool.pop() : { mesh: null, vx: 0, vy: 0, vz: 0, life: 0 });
 
+    const RAF_RING_SIZE = 600;
+    const rafIntervalRing = new Float32Array(RAF_RING_SIZE);
+    const rafTsRing = new Float64Array(RAF_RING_SIZE);
+    let rafRingHead = 0;
+    let rafRingCount = 0;
+
     const perfStats = {
       frames: 0,
       stallsOver50ms: 0,
@@ -1264,19 +1293,14 @@ export default function AsphaltOllie({
       lastTotalMs: 0,
       lastCompMs: 0,
       winFrames: 0,
-      winMaxMs: 0,
-      winMaxRafMs: 0,
-      winWorstCause: 'none',
       winLastTs: performance.now(),
       fps: 0,
-      last1sMaxMs: 0,
-      last1sMaxRafMs: 0,
-      last1sWorstCause: 'none',
+      realMax1sMs: 0,
+      realOver50In1s: 0,
       longTasks: 0,
       maxLongTaskMs: 0,
       playLongTasks: 0,
-      maxPlayLongTaskMs: 0,
-      lastSlowEvent: 'none'
+      maxPlayLongTaskMs: 0
     };
 
     let longTaskObs = null;
@@ -1302,10 +1326,10 @@ export default function AsphaltOllie({
     }
 
     let rafId = 0;
-    let lastTs = performance.now();
+    let hasPrevRaf = false;
+    let lastTs = 0;
     let lastPerfDomTs = 0;
     let hudTimer = 0;
-    let prevFrameEvent = 'none';
     const lastHud = {
       distance: -1,
       score: -1,
@@ -1321,14 +1345,24 @@ export default function AsphaltOllie({
       rafId = requestAnimationFrame(loop);
       try {
       const tFrame0 = performance.now();
-      const rafDtMs = Math.max(0, now - lastTs);
-      const dt = rafDtMs > 100 ? 0.016 : Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
+      const rafDtMs = hasPrevRaf ? Math.max(0, now - lastTs) : 16.67;
+      if (hasPrevRaf) {
+        rafIntervalRing[rafRingHead] = rafDtMs;
+        rafTsRing[rafRingHead] = now;
+        rafRingHead = (rafRingHead + 1) % RAF_RING_SIZE;
+        if (rafRingCount < RAF_RING_SIZE) rafRingCount++;
+      }
+      hasPrevRaf = true;
       lastTs = now;
+      const dt = Math.min(0.05, Math.max(0.001, rafDtMs / 1000));
       let frameLaneDecisionMs = 0;
       let frameSignalMs = 0;
       let frameHudMs = 0;
-      let frameEvent = '';
       const g = gameRef.current;
+      if (g && g.status === 'playing') {
+        if (rafDtMs > g.runWorstRafMs) g.runWorstRafMs = rafDtMs;
+        if (rafDtMs > 50) g.runOver50Count++;
+      }
 
       if (g && g.status === 'playing' && !modalOpenRef.current) {
         g.elapsed += dt;
@@ -1411,7 +1445,6 @@ export default function AsphaltOllie({
                 signaling: nextSig
               });
               frameHudMs += performance.now() - tHud0;
-              if (!frameEvent) frameEvent = 'hud';
             }
           }
         }
@@ -1560,7 +1593,6 @@ export default function AsphaltOllie({
           e.mesh = starterSame;
           g.objects.push(e);
           g.spawnTimer = 0.35;
-          frameEvent = 'spawn_car';
         }
 
         // Spawn 4-lane traffic, puddles & distance-scheduled truck-ramps (max 1 spawn/frame, far out of view)
@@ -1651,7 +1683,6 @@ export default function AsphaltOllie({
             g.objects.push(e);
             g.nextTruckDist = g.distance + 600 + Math.random() * 300;
             g.spawnTimer = 0.85;
-            frameEvent = 'spawn_truck';
           } else if (roll < 0.25 && truckDropZoneClear) {
             let eCount = 0;
             let e0 = -1, e1 = -1, e2 = -1, e3 = -1;
@@ -1691,7 +1722,6 @@ export default function AsphaltOllie({
               e.mesh = puddleMesh;
               g.objects.push(e);
               g.spawnTimer = 0.48 - density * 0.16;
-              frameEvent = 'spawn_puddle';
             } else {
               g.spawnTimer = 0.16;
             }
@@ -1740,7 +1770,6 @@ export default function AsphaltOllie({
               e.mesh = carMesh;
               g.objects.push(e);
               g.spawnTimer = Math.max(0.28, 0.68 - rightPressure * 0.22 - density * 0.18);
-              frameEvent = 'spawn_car';
             } else if (!oncomingNearSpawn && freeOncomingCount >= 1 && totalFree >= 2) {
               const laneIdx = !b0 && !b1 ? (Math.random() < 0.5 ? 0 : 1) : !b0 ? 0 : 1;
               const laneX = LANES_X[laneIdx];
@@ -1779,7 +1808,6 @@ export default function AsphaltOllie({
               e.mesh = carMesh;
               g.objects.push(e);
               g.spawnTimer = Math.max(0.32, 0.82 - density * 0.42);
-              frameEvent = 'spawn_car';
             } else {
               g.spawnTimer = 0.24;
             }
@@ -1843,7 +1871,6 @@ export default function AsphaltOllie({
               if (!blockedOrChanging && !skaterUnsafe) {
                 obj.signalStarted = true;
                 obj.signalElapsed = 0;
-                frameEvent = 'indicator_on';
               }
               frameLaneDecisionMs += performance.now() - tDec0;
             } else if (!obj.signalStarted && obj.z >= minSafeZ) {
@@ -1863,7 +1890,6 @@ export default function AsphaltOllie({
                   obj.changeTriggered = true;
                   obj.changeStartX = obj.x;
                   obj.changeT = 0;
-                  frameEvent = 'lane_move';
                 }
               }
               if (obj.changeTriggered) {
@@ -1969,7 +1995,6 @@ export default function AsphaltOllie({
               g.nearMissTimer = 0;
               g.shake = Math.max(g.shake || 0, 0.11);
               sfx.puddle(mutedRef.current);
-              frameEvent = 'puddle_hit';
               if (!flags.noParticles) {
                 for (let p = 0; p < 14; p++) {
                   const pm = particlePool.length > 0 ? particlePool.pop() : null;
@@ -2110,6 +2135,11 @@ export default function AsphaltOllie({
 
         if (g.crashTimer <= 0) {
           g.status = 'gameover';
+          setDiagSummary({
+            mode: flags.modeLabel,
+            worstMs: Math.round(g.runWorstRafMs),
+            over50Count: g.runOver50Count
+          });
           setHud({ distance: Math.floor(g.distance), score: g.score, speedKmh: 0, slowed: false, slipRatio: 0 });
           setUiState('gameover');
           if (onGameOverRef.current) {
@@ -2490,25 +2520,9 @@ export default function AsphaltOllie({
       perfStats.lastTotalMs = frameTotalMs;
       perfStats.lastCompMs = frameCompMs;
 
-      const gapCause =
-        rafDtMs > 50 || frameTotalMs > 50
-          ? (prevFrameEvent !== 'none' ? `pre:${prevFrameEvent}` : (frameRenderMs > 20 ? 'render' : frameLogicMs > 8 ? 'logic' : 'gc_or_comp'))
-          : rafDtMs > 22
-            ? (prevFrameEvent !== 'none' ? `pre:${prevFrameEvent}` : (frameRenderMs > 14 ? 'render' : 'raf_gap'))
-            : (frameEvent || 'ok');
-
-      if (frameTotalMs > perfStats.winMaxMs) perfStats.winMaxMs = frameTotalMs;
-      if (rafDtMs > perfStats.winMaxRafMs) {
-        perfStats.winMaxRafMs = rafDtMs;
-        perfStats.winWorstCause = gapCause;
-      }
       if (rafDtMs > 50 || frameTotalMs > 50) {
         perfStats.stallsOver50ms++;
-        perfStats.lastSlowEvent = gapCause;
-      } else if (frameTotalMs > 35 && frameEvent) {
-        perfStats.lastSlowEvent = frameEvent;
       }
-      prevFrameEvent = frameEvent || 'none';
 
       let perfDirty = perfStats.frames === 1 || perfStats.frames % 15 === 0;
       if (frameTotalMs > perfStats.maxFrameMs) perfStats.maxFrameMs = frameTotalMs;
@@ -2522,42 +2536,44 @@ export default function AsphaltOllie({
       const winDt = tEnd - perfStats.winLastTs;
       if (winDt >= 1000) {
         perfStats.fps = Math.round((perfStats.winFrames * 1000) / winDt);
-        perfStats.last1sMaxMs = perfStats.winMaxMs;
-        perfStats.last1sMaxRafMs = perfStats.winMaxRafMs;
-        perfStats.last1sWorstCause = perfStats.winWorstCause;
         perfStats.winFrames = 0;
-        perfStats.winMaxMs = 0;
-        perfStats.winMaxRafMs = 0;
-        perfStats.winWorstCause = 'none';
         perfStats.winLastTs = tEnd;
         perfDirty = true;
       }
 
       if (flags.isTester && perfDirty && tEnd - lastPerfDomTs >= 250) {
         lastPerfDomTs = tEnd;
+        let max1s = 0;
+        let over50In1s = 0;
+        for (let k = 0; k < rafRingCount; k++) {
+          const idx = (rafRingHead - 1 - k + RAF_RING_SIZE) % RAF_RING_SIZE;
+          if (now - rafTsRing[idx] > 1000) break;
+          const iv = rafIntervalRing[idx];
+          if (iv > max1s) max1s = iv;
+          if (iv > 50) over50In1s++;
+        }
+        perfStats.realMax1sMs = max1s;
+        perfStats.realOver50In1s = over50In1s;
+
         const objCount = g ? g.objects.length : 0;
         const drawCalls = renderer.info.render.calls;
+        const runOver50 = g ? g.runOver50Count : perfStats.stallsOver50ms;
         if (canvas) {
           canvas.dataset.perfMax = perfStats.maxFrameMs.toFixed(1);
           canvas.dataset.perfRaf = perfStats.maxRafMs.toFixed(1);
-          canvas.dataset.perfRaf1s = perfStats.last1sMaxRafMs.toFixed(1);
+          canvas.dataset.perfRaf1s = max1s.toFixed(1);
           canvas.dataset.perfLogic = perfStats.lastLogicMs.toFixed(1);
-          canvas.dataset.perfStalls = String(perfStats.stallsOver50ms);
-          canvas.dataset.perfLane = perfStats.maxLaneDecisionMs.toFixed(2);
-          canvas.dataset.perfSig = perfStats.maxSignalMs.toFixed(2);
-          canvas.dataset.perfHud = perfStats.maxHudMs.toFixed(2);
+          canvas.dataset.perfStalls = String(runOver50);
+          canvas.dataset.perfOver501s = String(over50In1s);
           canvas.dataset.perfRender = perfStats.lastRenderMs.toFixed(1);
-          canvas.dataset.perfRenderMax = perfStats.maxRenderMs.toFixed(1);
           canvas.dataset.perfPr = currentDpr.toFixed(2);
           canvas.dataset.perfFps = String(perfStats.fps);
           canvas.dataset.perfDc = String(drawCalls);
-          canvas.dataset.perfLt = String(perfStats.playLongTasks);
-          canvas.dataset.perfLtMax = perfStats.maxPlayLongTaskMs.toFixed(0);
-          canvas.dataset.perfEvt = perfStats.lastSlowEvent;
+          canvas.dataset.perfMode = flags.modeLabel;
         }
         if (perfOverlayRef.current) {
           perfOverlayRef.current.textContent =
-            `FPS:${perfStats.fps} PR:${currentDpr.toFixed(2)} REN:${perfStats.lastRenderMs.toFixed(1)}ms LOG:${perfStats.lastLogicMs.toFixed(1)}ms TOT:${perfStats.lastTotalMs.toFixed(1)}ms COMP:${perfStats.lastCompMs.toFixed(0)}ms WORST1s:${perfStats.last1sMaxRafMs.toFixed(0)}ms(${perfStats.last1sWorstCause}) LT:${perfStats.playLongTasks}/${perfStats.longTasks}(${perfStats.maxPlayLongTaskMs.toFixed(0)}ms) OBJ:${objCount} DC:${drawCalls}`;
+            `${flags.modeLabel} FPS:${perfStats.fps} PR:${currentDpr.toFixed(2)} MAX1s:${max1s.toFixed(0)}ms >50ms:${over50In1s}(tot:${runOver50}) REN:${perfStats.lastRenderMs.toFixed(1)}ms LOG:${perfStats.lastLogicMs.toFixed(1)}ms OBJ:${objCount} DC:${drawCalls}`;
         }
       }
       } catch (err) {
@@ -2683,9 +2699,11 @@ export default function AsphaltOllie({
     >
       <div
         className={
-          isFullscreen
-            ? 'relative h-[min(94dvh,calc(94vw*16/9))] aspect-[9/16] max-w-full rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-[#0F172A] shadow-2xl'
-            : 'relative rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-[#0F172A] shadow-2xl'
+          flags.isBare
+            ? 'relative overflow-hidden bg-[#0F172A]'
+            : isFullscreen
+              ? 'relative h-[min(94dvh,calc(94vw*16/9))] aspect-[9/16] max-w-full rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-[#0F172A] shadow-2xl'
+              : 'relative rounded-2xl overflow-hidden border border-black/15 dark:border-white/15 bg-[#0F172A] shadow-2xl'
         }
       >
         <canvas
@@ -2707,9 +2725,13 @@ export default function AsphaltOllie({
         {flags.isTester && (
           <div
             ref={perfOverlayRef}
-            className="pointer-events-none absolute top-11 left-3 right-3 z-20 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 border border-emerald-400/30 whitespace-normal break-words leading-tight"
+            className={
+              flags.isBare
+                ? 'pointer-events-none absolute top-1 left-2 right-2 z-20 bg-black/80 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-300 whitespace-normal break-words leading-tight'
+                : 'pointer-events-none absolute top-11 left-3 right-3 z-20 rounded bg-black/75 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300 border border-emerald-400/30 whitespace-normal break-words leading-tight'
+            }
           >
-            FPS:-- RAF1s:-- CPU1s:-- LOG:-- REN:-- LT:0(0ms) OBJ:0 DC:0 EVT:none
+            {flags.modeLabel} FPS:-- PR:-- MAX1s:--ms &gt;50ms:0 REN:-- LOG:-- OBJ:0 DC:0
           </div>
         )}
 
@@ -2730,7 +2752,7 @@ export default function AsphaltOllie({
                 }}
                 title="Pausa (P / Esc)"
                 aria-label="Pausa"
-                className="pointer-events-auto bg-slate-900/80 hover:bg-slate-800 text-zinc-200 px-2.5 py-1.5 rounded-lg border border-white/10 transition cursor-pointer"
+                className="pointer-events-auto bg-slate-900/80 text-zinc-200 px-2.5 py-1.5 rounded-lg border border-white/10 cursor-pointer"
               >
                 ⏸
               </button>
@@ -2741,13 +2763,13 @@ export default function AsphaltOllie({
 
             {/* Puddle slip indicator with countdown bar */}
             {hud.slipRatio > 0 && (
-              <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 bg-sky-950/90 border border-sky-400/70 px-4 py-1.5 rounded-xl shadow-lg">
+              <div className="pointer-events-none absolute top-14 left-1/2 -translate-x-1/2 z-20 flex flex-col items-center gap-1 bg-sky-950/90 border border-sky-400/70 px-4 py-1.5 rounded-xl">
                 <span className="font-mono text-xs font-black tracking-wider text-sky-300">
                   ¡PATINANDO!
                 </span>
                 <div className="w-28 h-1.5 bg-slate-800 rounded-full overflow-hidden">
                   <div
-                    className="h-full bg-sky-400 transition-none"
+                    className="h-full bg-sky-400"
                     style={{ width: `${Math.round(hud.slipRatio * 100)}%` }}
                   />
                 </div>
@@ -2759,8 +2781,8 @@ export default function AsphaltOllie({
               {popups.map((p) => (
                 <span
                   key={p.id}
-                  className="font-mono text-sm font-black tracking-wide animate-bounce"
-                  style={{ color: p.color, textShadow: '0 2px 0 #0F172A' }}
+                  className={flags.isBare ? 'font-mono text-sm font-black tracking-wide' : 'font-mono text-sm font-black tracking-wide animate-bounce'}
+                  style={flags.isBare ? { color: p.color } : { color: p.color, textShadow: '0 2px 0 #0F172A' }}
                 >
                   {p.text}
                 </span>
@@ -2769,7 +2791,7 @@ export default function AsphaltOllie({
           </>
         )}
 
-        {onToggleFullscreen && (
+        {!flags.isBare && onToggleFullscreen && (
           <button
             type="button"
             onClick={(e) => {
@@ -2784,19 +2806,25 @@ export default function AsphaltOllie({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            sfx.unlock();
-            setMuted((m) => !m);
-          }}
-          title={muted ? 'Activar sonido' : 'Silenciar sonido'}
-          aria-label={muted ? 'Activar sonido' : 'Silenciar sonido'}
-          className="absolute bottom-3 right-3 z-20 p-2 rounded-lg bg-black/60 hover:bg-black/80 text-white border border-white/15 transition cursor-pointer"
-        >
-          {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-        </button>
+        {(!flags.isBare || !flags.noAudio) && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              sfx.unlock();
+              setMuted((m) => !m);
+            }}
+            title={muted ? 'Activar sonido' : 'Silenciar sonido'}
+            aria-label={muted ? 'Activar sonido' : 'Silenciar sonido'}
+            className={
+              flags.isBare
+                ? 'absolute bottom-3 right-3 z-20 p-2 bg-black/75 text-white border border-white/20 cursor-pointer'
+                : 'absolute bottom-3 right-3 z-20 p-2 rounded-lg bg-black/60 hover:bg-black/80 text-white border border-white/15 transition cursor-pointer'
+            }
+          >
+            {muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+          </button>
+        )}
 
         {/* Welcome Screen */}
         {uiState === 'idle' && (
@@ -2804,45 +2832,55 @@ export default function AsphaltOllie({
             onClick={resetAndStart}
             className="absolute inset-0 z-10 flex flex-col items-center justify-between p-5 text-center cursor-pointer overflow-hidden"
           >
-            <img
-              src={welcomeBg}
-              alt="Asphalt Ollie"
-              className="absolute inset-0 w-full h-full object-cover"
-            />
-            <div className="absolute inset-0 bg-gradient-to-b from-[#081020]/80 via-transparent to-[#081020]/85" />
+            {!flags.isBare && (
+              <>
+                <img
+                  src={welcomeBg}
+                  alt="Asphalt Ollie"
+                  className="absolute inset-0 w-full h-full object-cover"
+                />
+                <div className="absolute inset-0 bg-gradient-to-b from-[#081020]/80 via-transparent to-[#081020]/85" />
+              </>
+            )}
             <div className="relative z-10 pt-4 space-y-1.5">
               <h3
                 className="font-display text-3xl font-black tracking-tight text-white uppercase"
-                style={{ textShadow: '0 3px 0 #081020, 0 0 18px rgba(251, 191, 36, 0.55)' }}
+                style={flags.isBare ? undefined : { textShadow: '0 3px 0 #081020, 0 0 18px rgba(251, 191, 36, 0.55)' }}
               >
                 Asphalt Ollie 3D
               </h3>
-              <span className="inline-block font-mono text-[11px] font-bold tracking-wider text-cyan-200 bg-black/55 border border-white/15 px-2.5 py-0.5 rounded-full">
-                v{pkg.version}
+              <span className="inline-block font-mono text-[11px] font-bold tracking-wider text-cyan-200 bg-black/65 border border-white/15 px-2.5 py-0.5 rounded-full">
+                v{pkg.version} · {flags.modeLabel}
               </span>
             </div>
             <div className="relative z-10 pb-3 flex flex-col items-center gap-2.5 w-full max-w-[260px]">
-              <div className="w-full rounded-xl bg-black/65 backdrop-blur-sm border border-white/15 px-3 py-2 text-[11px] font-mono text-zinc-200 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-400">Moverse</span>
-                  <span className="font-bold text-cyan-200">A / D · ← / → · Deslizar</span>
+              {!flags.isBare && (
+                <div className="w-full rounded-xl bg-black/65 backdrop-blur-sm border border-white/15 px-3 py-2 text-[11px] font-mono text-zinc-200 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-400">Moverse</span>
+                    <span className="font-bold text-cyan-200">A / D · ← / → · Deslizar</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-400">Ollie</span>
+                    <span className="font-bold text-cyan-200">Espacio / ↑ / Subir</span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-400">Pausa</span>
+                    <span className="font-bold text-cyan-200">P / Esc</span>
+                  </div>
                 </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-400">Ollie</span>
-                  <span className="font-bold text-cyan-200">Espacio / ↑ / Subir</span>
-                </div>
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-400">Pausa</span>
-                  <span className="font-bold text-cyan-200">P / Esc</span>
-                </div>
-              </div>
+              )}
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   resetAndStart();
                 }}
-                className="font-mono text-xs sm:text-sm font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-6 py-2.5 rounded-full shadow-xl border-2 border-white/80 transition cursor-pointer"
+                className={
+                  flags.isBare
+                    ? 'font-mono text-xs sm:text-sm font-bold uppercase tracking-wider bg-[#00DCDC] text-[#081020] px-6 py-2.5 border-2 border-white cursor-pointer'
+                    : 'font-mono text-xs sm:text-sm font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-6 py-2.5 rounded-full shadow-xl border-2 border-white/80 transition cursor-pointer'
+                }
               >
                 Empezar partida
               </button>
@@ -2852,7 +2890,7 @@ export default function AsphaltOllie({
 
         {/* Pause Screen */}
         {uiState === 'paused' && (
-          <div className="absolute inset-0 z-10 bg-[#090F1E]/85 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className={flags.isBare ? 'absolute inset-0 z-10 bg-[#090F1E]/90 flex items-center justify-center p-4' : 'absolute inset-0 z-10 bg-[#090F1E]/85 backdrop-blur-sm flex items-center justify-center p-4'}>
             <div className="w-full max-w-[240px] flex flex-col items-center gap-3 text-center">
               <p className="font-display text-2xl font-black uppercase tracking-wider text-white">
                 Pausa
@@ -2860,14 +2898,14 @@ export default function AsphaltOllie({
               <button
                 type="button"
                 onClick={togglePause}
-                className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-4 py-2.5 rounded-xl transition cursor-pointer"
+                className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-[#00DCDC] text-[#081020] px-4 py-2.5 rounded-xl cursor-pointer"
               >
                 Reanudar (P / Esc)
               </button>
               <button
                 type="button"
                 onClick={resetAndStart}
-                className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-white/10 hover:bg-white/20 text-white border border-white/15 px-4 py-2 rounded-xl transition cursor-pointer"
+                className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-white/10 text-white border border-white/15 px-4 py-2 rounded-xl cursor-pointer"
               >
                 Reiniciar (R)
               </button>
@@ -2878,23 +2916,50 @@ export default function AsphaltOllie({
         {/* Game Over Screen */}
         {uiState === 'gameover' && !modalOpen && (
           <div className="absolute inset-0 z-10 bg-[#090F1E]/95 flex items-center justify-center p-4 overflow-y-auto">
-            <div className="w-full max-w-xs flex flex-col items-center gap-4 text-center">
+            <div className="w-full max-w-xs flex flex-col items-center gap-3 text-center">
               <p className="font-display text-xl font-bold text-white leading-none">
                 Puntos: <span className="text-[#00DCDC]">{gameRef.current?.score || 0} pts</span>
               </p>
-              <div className="relative w-36 h-36 rounded-xl overflow-hidden border-2 border-rose-500/75 shadow-2xl bg-[#1E293B]">
-                <img
-                  src={welcomeBg}
-                  alt="Asphalt Ollie Game Over"
-                  className="w-full h-full object-cover opacity-45 grayscale"
-                />
-                <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent pt-6 pb-2 px-2 text-center">
-                  <p
-                    className="font-display text-lg font-black uppercase tracking-wider text-rose-500 leading-none"
-                    style={{ textShadow: '0 2px 0 #000' }}
-                  >
-                    GAME OVER
-                  </p>
+              {!flags.isBare && (
+                <div className="relative w-32 h-32 rounded-xl overflow-hidden border-2 border-rose-500/75 shadow-2xl bg-[#1E293B]">
+                  <img
+                    src={welcomeBg}
+                    alt="Asphalt Ollie Game Over"
+                    className="w-full h-full object-cover opacity-45 grayscale"
+                  />
+                  <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/60 to-transparent pt-6 pb-2 px-2 text-center">
+                    <p
+                      className="font-display text-lg font-black uppercase tracking-wider text-rose-500 leading-none"
+                      style={{ textShadow: '0 2px 0 #000' }}
+                    >
+                      GAME OVER
+                    </p>
+                  </div>
+                </div>
+              )}
+              {flags.isBare && (
+                <p className="font-mono text-lg font-black uppercase tracking-wider text-rose-500">
+                  GAME OVER
+                </p>
+              )}
+
+              <div
+                data-diag-mode={diagSummary.mode}
+                data-diag-worst={diagSummary.worstMs}
+                data-diag-over50={diagSummary.over50Count}
+                className="w-full bg-black/75 border border-white/15 px-3 py-2 font-mono text-[11px] text-zinc-200 space-y-0.5 text-left"
+              >
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Modo:</span>
+                  <span className="font-bold text-emerald-300">{diagSummary.mode}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Peor frame:</span>
+                  <span className="font-bold text-amber-300">{diagSummary.worstMs} ms</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-zinc-400">Frames &gt;50ms:</span>
+                  <span className="font-bold text-rose-300">{diagSummary.over50Count}</span>
                 </div>
               </div>
 
@@ -2905,7 +2970,7 @@ export default function AsphaltOllie({
                   <button
                     type="button"
                     onClick={resetAndStart}
-                    className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-[#00DCDC] hover:bg-cyan-300 text-[#081020] px-4 py-2.5 rounded-xl transition cursor-pointer"
+                    className="w-full font-mono text-xs font-bold uppercase tracking-wider bg-[#00DCDC] text-[#081020] px-4 py-2.5 cursor-pointer"
                   >
                     Jugar otra vez
                   </button>
